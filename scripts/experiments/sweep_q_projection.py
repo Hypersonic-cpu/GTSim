@@ -39,6 +39,8 @@ class Candidate:
     phase: str
     schedule: QSchedule
     hardware: str = "4f1m"
+    root: Path = OUTPUT
+    memory: Path | None = None
 
     @property
     def id(self):
@@ -48,11 +50,14 @@ class Candidate:
 
     @property
     def directory(self):
-        return OUTPUT / self.phase if self.phase == "pilot" else OUTPUT / self.phase / self.id
+        directory = self.root / self.phase
+        return directory if self.phase == "pilot" else directory / self.id
 
     def signature(self, provenance):
-        return queue.fingerprint(dict(parameters=asdict(self.schedule), hardware=self.hardware,
-                                      inputs=provenance))
+        identity = dict(parameters=asdict(self.schedule), hardware=self.hardware, inputs=provenance)
+        if self.memory is not None:
+            identity["memory_config"] = str(self.memory)
+        return queue.fingerprint(identity)
 
     def job(self, runner, provenance, *, preflight=False):
         p = self.schedule
@@ -65,8 +70,10 @@ class Candidate:
             "--fingerprint", identity,
         )
         output = self.directory
+        if self.memory is not None:
+            command += ("--memory-config", str(self.memory))
         if preflight:
-            output = OUTPUT / "preflight" / self.phase / self.id
+            output = self.root / "preflight" / self.phase / self.id
             command += ("--preflight",)
             identity = queue.fingerprint(dict(compile_only=True, fingerprint=identity))
         elif self.phase == "pilot":
@@ -77,16 +84,16 @@ class Candidate:
         return dict(id=self.id, phase=self.phase, hardware=self.hardware,
                     parameters=dict(bm=BM, **asdict(self.schedule)),
                     fingerprint=self.signature(provenance),
-                    directory=str(self.directory.relative_to(OUTPUT)))
+                    directory=str(self.directory.relative_to(self.root)))
 
 
-def phase_a():
+def phase_a(root=OUTPUT, memory=None):
     cases, duplicates = [], []
     for bn, bk, split_k in product((128, 256), (32, 64, 128), SPLITS):
         for ordering in ORDERINGS:
             p = QSchedule(bn, bk, split_k, ordering)
             for schedule in (p, replace(p, pf_bn=1024, pf_bk=1024, ahead=2)):
-                candidate = Candidate("phase-a", schedule)
+                candidate = Candidate("phase-a", schedule, root=root, memory=memory)
                 if split_k == 1 and ordering != "n_major":
                     parent = Candidate("phase-a", replace(schedule, ordering="n_major"))
                     duplicates.append(dict(case=candidate.id, reuse=parent.id,
@@ -97,7 +104,7 @@ def phase_a():
     return cases, duplicates
 
 
-def phase_b(results):
+def phase_b(results, root=OUTPUT, memory=None):
     scores = {}
     for case, record in results:
         if record["status"] != "SUCCESS":
@@ -120,7 +127,7 @@ def phase_b(results):
     for p in selected:
         for (bn, bk), ahead in product(((256, 128), (1024, 1024), (8192, 4096)), (1, 2, 4)):
             schedule = replace(p, pf_bn=bn, pf_bk=bk, ahead=ahead)
-            candidate = Candidate("phase-b", schedule)
+            candidate = Candidate("phase-b", schedule, root=root, memory=memory)
             if bn == 1024 and ahead == 2:
                 duplicates.append(dict(case=candidate.id, reuse=f"phase-a/{candidate.id}",
                                        reason="already measured in Phase A"))
@@ -134,12 +141,14 @@ def phase_b(results):
     return cases, duplicates, selected, shortfall
 
 
-def input_manifest(runner):
+def input_manifest(runner, hbf_memory=None):
     tracked = [Path(__file__).resolve(), ROOT / DRIVER, ROOT / ARCHITECTURE, ROOT / SOURCE,
                *(ROOT / path for path in MEMORIES.values()), runner,
                *(FRONTEND / "src").rglob("*.py"), *(FRONTEND / "lib").glob("q_*ir"),
                FRONTEND / "tools/run_qwen_simulations.py",
                *Path(queue.__file__).parent.glob("*.py")]
+    if hbf_memory is not None:
+        tracked.append(ROOT / hbf_memory)
     cache = runner.parent / "CMakeCache.txt"
     config = {}
     if cache.exists():
@@ -210,29 +219,32 @@ async def run_phase(scheduler, cases, runner, provenance):
     return [(case, results[case.id]) for case in cases]
 
 
-async def run(runner):
+async def run(runner, output=OUTPUT, hbf_memory=None):
     os.chdir(ROOT)
     os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, (
         str(FRONTEND / "src"), os.environ.get("PYTHONPATH"))))
-    scheduler = queue.SweepScheduler(OUTPUT, ROOT)
+    scheduler = queue.SweepScheduler(output, ROOT)
     try:
         loop = asyncio.get_running_loop()
         task = asyncio.current_task()
         for signum in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(signum, task.cancel)
-        current_inputs = input_manifest(runner)
-        saved_inputs = queue.read_json(OUTPUT / "candidate_manifest.json").get("provenance", {})
+        current_inputs = input_manifest(runner, hbf_memory)
+        saved_inputs = queue.read_json(output / "candidate_manifest.json").get("provenance", {})
         provenance = saved_inputs if same_simulation_inputs(current_inputs, saved_inputs) else current_inputs
-        pilot = Candidate("pilot", QSchedule(256, 64, 1, "n_major"), "fullhbm")
-        a_cases, duplicates = phase_a()
+        pilot = Candidate("pilot", QSchedule(256, 64, 1, "n_major"), "fullhbm", output)
+        a_cases, duplicates = phase_a(output, hbf_memory)
         manifest = dict(provenance=provenance, pilot=pilot.entry(provenance),
                         scheduler_sha256=current_inputs["sha256"][
                             "scripts/experiments/common/sweep_scheduler.py"],
                         phase_a=[c.entry(provenance) for c in a_cases],
                         phase_a_deduplicated=duplicates, phase_b_maximum=48,
                         total_simulations_maximum=277,
-                        hardware_configs={key: str(path) for key, path in MEMORIES.items()})
-        queue.write_json(OUTPUT / "candidate_manifest.json", manifest)
+                        hardware_configs={key: str(path) for key, path in MEMORIES.items()},
+                        hbf_memory_override=str(hbf_memory) if hbf_memory else None)
+        if hbf_memory is not None:
+            manifest["hardware_configs"]["4f1m"] = str(hbf_memory)
+        queue.write_json(output / "candidate_manifest.json", manifest)
         print("Full-HBM pilot/reference scheduled.", flush=True)
         reference = await scheduler.pilot(pilot.job(runner, provenance), validate_resume=result_present)
         initial_reservation = scheduler.job_ram
@@ -244,11 +256,11 @@ async def run(runner):
         scheduler.event("SWEEP_ADMISSION", initial_concurrency_limit=effective_limit,
                         memory_slots=estimated_memory_slots, cpu_budget=scheduler.cpu_budget)
         phase_a_results = await run_phase(scheduler, a_cases, runner, provenance)
-        b_cases, duplicates, selected, shortfall = phase_b(phase_a_results)
+        b_cases, duplicates, selected, shortfall = phase_b(phase_a_results, output, hbf_memory)
         manifest.update(phase_b=[c.entry(provenance) for c in b_cases],
                         phase_b_deduplicated=duplicates, phase_b_selected=[asdict(p) for p in selected],
                         phase_b_shortfall=shortfall)
-        queue.write_json(OUTPUT / "candidate_manifest.json", manifest)
+        queue.write_json(output / "candidate_manifest.json", manifest)
         phase_b_results = await run_phase(scheduler, b_cases, runner, provenance)
         cases = phase_a_results + phase_b_results
         resource_summary = {
@@ -264,13 +276,13 @@ async def run(runner):
             "final_concurrency_limit": scheduler.limit,
             "statuses": Counter(record["status"] for _, record in cases),
         }
-        queue.write_json(OUTPUT / "resource_summary.json", resource_summary)
-        best = write_reports(OUTPUT, pilot, reference, cases, shortfall)
+        queue.write_json(output / "resource_summary.json", resource_summary)
+        best = write_reports(output, pilot, reference, cases, shortfall)
         for case in best:
-            _, _, flow, arch, _, _, _ = compile_case(case.schedule, case.hardware)
+            _, _, flow, arch, _, _, _ = compile_case(case.schedule, case.hardware, memory=case.memory)
             write_ir(case.directory, flow, arch)
         scheduler.event("SWEEP_COMPLETE", statuses=resource_summary["statuses"])
-        print(f"Experiment complete. Results in {OUTPUT}", flush=True)
+        print(f"Experiment complete. Results in {output}", flush=True)
     finally:
         scheduler.close()
 
@@ -278,9 +290,11 @@ async def run(runner):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runner", type=Path, default=ROOT / "build/gtsim_program")
+    parser.add_argument("--output", type=Path, default=OUTPUT)
+    parser.add_argument("--hbf-memory", type=Path)
     args = parser.parse_args()
     queue.use_pidfd_child_watcher()
-    asyncio.run(run(args.runner.resolve()))
+    asyncio.run(run(args.runner.resolve(), args.output.resolve(), args.hbf_memory))
 
 
 if __name__ == "__main__":

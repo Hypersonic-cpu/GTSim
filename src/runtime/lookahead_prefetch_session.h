@@ -4,6 +4,7 @@
 #include "runtime/program_timing.h"
 
 #include <algorithm>
+#include <map>
 
 namespace GTSim::ExecutionIR {
 
@@ -51,7 +52,6 @@ public:
                 !valid_ids(consumer.regions, plan.regions.size()))
                 throw std::invalid_argument("invalid lookahead consumer");
             entry = i;
-            nodes.push_back(consumer.node);
             for (const auto index : consumer.spans)
                 ++spans_[index].remaining;
             for (const auto index : consumer.regions)
@@ -61,23 +61,49 @@ public:
                         [](const auto& span) { return !span.remaining; }) ||
             std::find(used_regions.begin(), used_regions.end(), false) != used_regions.end())
             throw std::invalid_argument("lookahead span or region has no consumer");
-        memory_.bind_node_read_aliases(nodes, aliases_);
-        for (int i = 0; i < plan.distance && i < int(traces_.size()); ++i)
-            enqueue(i, cycle, global_ids);
+
+        // Each Q projection SM has one TMA unit and one producer warp.
+        // Build its forecast from the actual weight load instructions in
+        // program order, including all chunks and persistent CTA waves.
+        for (const auto* node : dag.nodes) {
+            const auto consumer = consumers_.at(node->id);
+            if (consumer < 0) continue;
+            auto& unit = units_[node->sm_id];
+            if (!unit.nodes.empty() && unit.warp != node->warp_id)
+                throw std::invalid_argument("TMA lookahead requires one producer warp per unit");
+            unit.warp = node->warp_id;
+            unit.nodes.push_back(node->id);
+            nodes.push_back(node->id);
+        }
         global_ids_ = std::move(global_ids);
+        memory_.bind_node_read_aliases(nodes, aliases_);
+        // Seed at launch, one position at a time across the active units.
+        // Finish as soon as no unit has another position, even for large d.
+        for (std::size_t i = 0; i < static_cast<std::size_t>(plan.distance); ++i) {
+            bool found = false;
+            for (const auto& [sm, unit] : units_) {
+                (void)sm;
+                if (i >= unit.nodes.size()) continue;
+                enqueue_for(unit.nodes[i], -1, cycle);
+                found = true;
+            }
+            if (!found) break;
+        }
     }
 
-    void issue(int node, int cycle) {
+    void issue(int node, int sm, int cycle) {
         const auto index = consumers_.at(node);
         if (index < 0) return;
+        auto& unit = units_.at(sm);
+        const auto position = unit.issued++;
+        if (unit.nodes.at(position) != node)
+            throw std::logic_error("TMA demand issue order differs from lookahead");
         for (const auto id : plan_.consumers[index].regions) {
             auto& trace = traces_[id];
-            if (trace.first_use_cycle >= 0) continue;
-            trace.first_use_cycle = cycle;
-            const auto future = id + plan_.distance;
-            if (future < int(traces_.size()))
-                enqueue(future, cycle, global_ids_);
+            if (trace.first_use_cycle < 0) trace.first_use_cycle = cycle;
         }
+        const auto future = position + plan_.distance;
+        if (future < unit.nodes.size()) enqueue_for(unit.nodes[future], node, cycle);
     }
 
     void complete(int node, int cycle) {
@@ -116,6 +142,12 @@ public:
     }
 
 private:
+    struct Unit {
+        int warp{};
+        std::size_t issued{};
+        std::vector<int> nodes;
+    };
+
     struct Span {
         std::size_t remaining{};
         int ready_cycle{-1};
@@ -126,15 +158,22 @@ private:
                std::adjacent_find(ids.begin(), ids.end(), std::greater_equal<int>()) == ids.end();
     }
 
-    void enqueue(int region, int cycle, const std::vector<int>& ids) {
+    void enqueue_for(int target, int trigger, int cycle) {
+        for (const auto region : plan_.consumers[consumers_.at(target)].regions)
+            enqueue(region, target, trigger, cycle);
+    }
+
+    void enqueue(int region, int target, int trigger, int cycle) {
         auto& trace = traces_[region];
         if (trace.enqueue_cycle >= 0) return;
         trace.enqueue_cycle = cycle;
+        trace.enqueue_target_node = target;
+        trace.enqueue_trigger_node = trigger;
         for (const auto id : plan_.regions[region].spans) {
             auto& alias = aliases_->at(id);
             if (!spans_[id].remaining || alias.queue_id) continue;
             const auto& range = plan_.spans[id];
-            alias = memory_.enqueue_prefetch(ids.at(range.tensor), range.offset,
+            alias = memory_.enqueue_prefetch(global_ids_.at(range.tensor), range.offset,
                                              range.bytes);
             // Preflight bounds the entire set by the configured queue capacity.
             if (!alias.queue_id)
@@ -145,6 +184,7 @@ private:
     MemorySystem& memory_;
     const LookaheadPlan& plan_;
     std::vector<int> consumers_;
+    std::map<int, Unit> units_;
     std::vector<Span> spans_;
     std::vector<PrefetchRegionTiming> traces_;
     std::shared_ptr<std::vector<MemorySystem::ReadAlias>> aliases_;

@@ -45,7 +45,11 @@ private:
     int max_cycles_;
     std::string symbol_, stream_id_;
     int launch_overhead_cycles_{};
+    bool complete_at_last_node_{};
     TensorRegistry registry_;
+    // The final graph may have outstanding traffic when its output is ready.
+    // It remains attached until GPU destruction, which precedes graph destruction.
+    std::unique_ptr<DAG> terminal_dag_;
     std::unique_ptr<Simulator> simulator_;
     MemorySystem* memory_{};
     L2Cache* l2_{};

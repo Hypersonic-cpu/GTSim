@@ -158,6 +158,10 @@ inline void validate_memory_system_config(const MemorySystemConfig& config,
             "HBM physical channels require a zero-based segment matching stack "
             "capacity");
     }
+    if (config.hbf.controller.planes_per_address_group != 0 &&
+        config.hbf.backend != HBFBackend::HBFine) {
+        throw std::invalid_argument("HBF address stripe override requires HBFine");
+    }
     if (config.hbf.backend != HBFBackend::Naive) {
         const auto& c = config.hbf.controller;
         if (!hbf_active)

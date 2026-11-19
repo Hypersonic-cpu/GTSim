@@ -18,6 +18,8 @@ struct ProgramBeginWire {
     std::string stream_id;
     std::string symbol;
     int launch_overhead_cycles{};
+    bool complete_at_last_node{};
+    bool prioritize_hbf_demand{};
 };
 struct TensorDefWire {
     int id{};
@@ -204,6 +206,12 @@ void StreamingProgramRunner::receive_program_manifest() {
     stream_id_ = begin.stream_id;
     symbol_ = begin.symbol;
     launch_overhead_cycles_ = begin.launch_overhead_cycles;
+    complete_at_last_node_ = begin.complete_at_last_node;
+    if (begin.prioritize_hbf_demand) {
+        if (config_.memory.hbf.backend != HBFBackend::HBFine)
+            throw std::invalid_argument("HBF demand priority requires HBFine");
+        config_.memory.hbf.controller.prioritize_demand = true;
+    }
 
     std::map<MemoryTier, TensorPlacement> placement_policies;
     std::set<std::string> tensor_names;
@@ -318,6 +326,8 @@ void StreamingProgramRunner::validate_commands() const {
             has_launch = true;
         } else if (command.kind == "Prefetch" ||
                    command.kind == "QueuePrefetch") {
+            if (complete_at_last_node_)
+                throw std::invalid_argument("DAG completion requires asynchronous kernel prefetch");
             if (!prefetch_regions_.contains(command.target) ||
                 !started_prefetches.insert(command.target).second)
                 throw std::invalid_argument(
@@ -392,7 +402,7 @@ void StreamingProgramRunner::retry_deferred_prefetches() {
 }
 
 void StreamingProgramRunner::synchronize_memory() {
-    if (!memory_) return;
+    if (!memory_ || complete_at_last_node_) return;
     while (simulator_->cycle < max_cycles_) {
         retry_deferred_prefetches();
         if (memory_->idle() && deferred_prefetches_.empty()) break;
@@ -494,26 +504,27 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
             }
             memory_->bind_read_aliases(std::move(bindings));
 
-            if (lookahead_plan.distance) {
-                if (!built.prefetch_windows.empty() || !launch.read_aliases.empty())
-                    throw std::invalid_argument("lookahead cannot be combined with another prefetch policy");
-                memory_->prepare_node_read_aliases(active_dag->nodes.size());
-                lookahead = std::make_unique<LookaheadPrefetchSession>(
-                    *memory_, lookahead_plan, *active_dag, launch.bindings,
-                    simulator_->cycle);
-            }
+            if (lookahead_plan.distance &&
+                (!built.prefetch_windows.empty() || !launch.read_aliases.empty()))
+                throw std::invalid_argument("lookahead cannot be combined with another prefetch policy");
             if (!built.prefetch_windows.empty()) {
                 memory_->prepare_node_read_aliases(active_dag->nodes.size());
                 panel = std::make_unique<KernelPrefetchSession>(
                     *memory_, built.prefetch_windows, active_dag->nodes.size(),
                     launch.bindings, next_prefetch_epoch_, simulator_->cycle);
             }
+            const auto traffic_before = memory_->tier_counters();
+            if (lookahead_plan.distance) {
+                memory_->prepare_node_read_aliases(active_dag->nodes.size());
+                lookahead = std::make_unique<LookaheadPrefetchSession>(
+                    *memory_, lookahead_plan, *active_dag, launch.bindings,
+                    simulator_->cycle);
+            }
             KernelTiming launch_timing;
             launch_timing.id = launch.id;
             launch_timing.state = "RUNNING";
             timing_.state_history.at(launch.id).push_back("RUNNING");
             launch_timing.launch_cycle = simulator_->cycle;
-            const auto traffic_before = memory_->tier_counters();
             launch_timing.background_at_launch =
                 memory_->pending_background_requests();
             for (int i = 0; i < launch_overhead_cycles_; ++i) {
@@ -532,13 +543,15 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
                 };
             if (lookahead) {
                 simulator_->tma_issue_observer = [&](int node, int now) {
-                    lookahead->issue(node, now);
+                    lookahead->issue(node, active_dag->nodes.at(node)->sm_id, now);
                 };
                 simulator_->node_completion_observer = [&](int node, int now) {
                     lookahead->complete(node, now);
                 };
             }
-            if (!simulator_->run_active_graph(max_cycles_, false))
+            const bool terminal = complete_at_last_node_ &&
+                                  stream_state_.completed_launches + 1 == launches_.size();
+            if (!simulator_->run_active_graph(max_cycles_, false, !terminal))
                 throw std::runtime_error("kernel execution timeout");
             simulator_->node_completion_observer = {};
             simulator_->tma_issue_observer = {};
@@ -553,8 +566,12 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
             launch_timing.l2_read_merged_bytes = l2_after.merged_bytes - l2_before.merged_bytes;
             launch_timing.l2_read_miss_bytes = l2_after.miss_bytes - l2_before.miss_bytes;
             measure_kernel(*active_dag, simulator_->config.num_sms, launch_timing);
-            simulator_->detach_graph();
-            active_dag.reset();
+            if (terminal) {
+                terminal_dag_ = std::move(active_dag);
+            } else {
+                simulator_->detach_graph();
+                active_dag.reset();
+            }
             launch_timing.complete_cycle =
                 std::max(simulator_->cycle, simulator_->memory_drain_cycle);
             launch_timing.background_compute_cycles =

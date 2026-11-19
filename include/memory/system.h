@@ -130,6 +130,7 @@ public:
             }
         }
         if (hbf_) {
+            hbf_->set_foreground_blocked(!pending_hbf_device_.empty());
             for (const auto& response : hbf_->step(current_cycle)) {
                 route_response(response, current_cycle);
             }

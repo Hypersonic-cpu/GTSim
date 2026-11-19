@@ -348,7 +348,10 @@ Requirements:
 
 `PfAheadDist=0` means **no explicit prefetch**, not prefetch of the current region.
 
-For positive lookahead, implement the Spec's launch-time initialization and runtime first-consumer-triggered enqueueing.
+For positive lookahead, seed the first `d` HBF weight loads of every TMA unit at
+launch, then use each actual demand issue to forecast the load `d` positions
+ahead on that unit. Record program completion at the last DAG node; background
+prefetch retirement is independent.
 
 Because the GEMM uses one persistent kernel, prefetch enqueue, readiness and release cannot depend exclusively on kernel launch boundaries.
 

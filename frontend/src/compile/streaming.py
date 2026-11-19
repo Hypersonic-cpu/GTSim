@@ -231,6 +231,10 @@ class ExecutionIRProducer:
             stream_id=self.plan.stream_id,
             symbol=self.plan.symbol,
             launch_overhead_cycles=self.plan.launch_overhead_cycles,
+            **({"complete_at_last_node": True}
+               if self.options.get("complete_at_last_node") else {}),
+            **({"prioritize_hbf_demand": True}
+               if self.options.get("prioritize_hbf_demand") else {}),
         )
         for tensor in self.plan.tensors:
             writer.send(

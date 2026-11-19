@@ -286,7 +286,9 @@ The prefetch organization must not require additional GEMM kernel launches.
 
 Keep the prefetch policy simple and deterministic for Experiment 002.
 
-First derive the ordered prefetch region list from the **first use of each region in the CompOrdering task sequence**. Ties follow physical HBF address/hyperpage order.
+For each SM's TMA unit, derive its ordered HBF weight loads from the lowered
+producer instruction stream. This includes individual TMA chunks and later
+persistent CTA waves. The runtime verifies the order against demand issue.
 
 Define:
 
@@ -294,7 +296,7 @@ Define:
 PfAheadDist ∈ {0, 1, 2, 4}
 ```
 
-`PfAheadDist` measures lookahead in **prefetch regions**, not cycles or bytes.
+`PfAheadDist` counts HBF weight TMA instructions on the same unit.
 
 ### `PfAheadDist = 0`
 
@@ -307,16 +309,24 @@ Disable explicit HBF SRAM prefetch:
 
 ### `PfAheadDist = d > 0`
 
-For prefetch regions `G0, G1, ..., Gq`:
+For each unit's weight loads `L0, L1, ..., Ln`:
 
-- At kernel launch, enqueue the first `d` regions.
-- When the first consumer of `Gi` starts its memory-access work, enqueue `Gi+d`, if it exists and has not already been enqueued.
+- At kernel launch, enqueue the regions used by the first `d` loads of each unit.
+- When the unit issues `Li`, enqueue the regions used by `Li+d` if that load exists.
+- Deduplicate shared regions and physical pages across TMA units.
 - Enqueueing is nonblocking and uses the existing bounded HBF prefetch engine.
 - Requests that cannot obtain SRAM resources remain subject to the existing queue/admission behavior.
+- The HBF controller serves demand ahead of waiting fills. A demand that
+  matches a queued prefetch removes the matching physical page from that
+  queue. Fills already issued to the device may complete.
 - A consumer may use prefetched data only after that data is ready. Otherwise it follows the explicitly modeled demand fallback.
 - Release a page/reservation only after its final relevant memory consumer no longer requires it, accounting for concurrent CTAs and overlapping groups.
 
 The trigger is based on **actual runtime issue events**, not only a statically estimated timestamp. Different CTAs may trigger multiple regions in the same cycle; this is legal and must be simulated faithfully.
+
+Prefetch has no DAG completion dependency. It can keep running during GEMM
+and dependent reduction. The program records the last DAG node's completion
+cycle and stops there, with any outstanding prefetch excluded from elapsed time.
 
 Prefetch issue time, ready time, first-use time, useful lead time and late/demand-fallback events must be observable.
 

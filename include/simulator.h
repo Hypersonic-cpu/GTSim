@@ -352,7 +352,8 @@ public:
     // Persistent-program graph lifecycle.  At most one graph may be attached;
     // the GPU, caches, memory system and global cycle survive detach.
     void attach_graph(DAG& graph);
-    bool run_active_graph(int max_cycles, bool verbose = false);
+    bool run_active_graph(int max_cycles, bool verbose = false,
+                          bool drain_foreground = true);
     void verify_retired() const;
     void detach_graph();
     std::int64_t current_cycle() const {
@@ -378,7 +379,8 @@ public:
     }
 
     // Run simulation until completion or timeout
-    bool run(int max_cycles = 500000, bool verbose = true);
+    bool run(int max_cycles = 500000, bool verbose = true,
+             bool drain_foreground = true);
 
     // Print execution results
     void print_results();

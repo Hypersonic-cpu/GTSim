@@ -32,7 +32,7 @@ class QSchedule:
             raise Infeasible("unsupported Q projection tiling or ordering")
         if N % self.bn or K % (self.split_k * self.bk):
             raise Infeasible("compute tile has incomplete N or split-K extent")
-        if self.ahead not in (0, 1, 2, 4) or (self.ahead and not (
+        if self.ahead not in (0, 1, 2, 4, 16, 32) or (self.ahead and not (
                 0 < self.pf_bn <= N and 0 < self.pf_bk <= K)):
             raise Infeasible("invalid prefetch dimensions or lookahead")
 

@@ -2,7 +2,7 @@
 
 from collections import Counter
 from dataclasses import dataclass
-from itertools import groupby
+from itertools import groupby, product
 
 from .q_projection import Infeasible
 
@@ -48,35 +48,18 @@ class PrefetchRegions:
 def build_regions(schedule, weight, layout, base_bytes, queue_capacity):
     rows, cols = weight.shape
     ph, pw = schedule.pf_bk, schedule.pf_bn
-    first_use = {}
-    split_width = rows // schedule.split_k
-    for rank, (split, n) in enumerate(schedule.tasks):
-        r, c = split * split_width, n * schedule.bn
-        # A task can touch multiple rectangles in either axis.
-        for y in range(r // ph, (r + split_width - 1) // ph + 1):
-            for x in range(c // pw, (c + schedule.bn - 1) // pw + 1):
-                first_use.setdefault((y, x), rank)
+    # Region IDs identify geometry only. The execution-side lookahead walks
+    # each TMA unit's weight instructions and consults their region membership.
+    order = tuple(product(range((rows + ph - 1) // ph), range((cols + pw - 1) // pw)))
     page_bytes = layout.page_bytes
     if base_bytes % page_bytes or rows * cols * 2 % page_bytes:
         raise Infeasible("prefetch requires a page-aligned weight allocation")
     region_pages = {}
-    for y, x in first_use:
+    for y, x in order:
         r, c = y * ph, x * pw
         pages = layout.pages_for_rows(rows, cols, 2, r, c, min(ph, rows - r),
                                       min(pw, cols - c))
         region_pages[y, x] = sorted(pages)
-    pages_per_group = layout.planes_per_command_group
-    groups = layout.stacks * layout.dies_per_stack * (
-        layout.planes_per_die // pages_per_group)
-
-    def physical_order(page):
-        group, lane = divmod(base_bytes // page_bytes + page, pages_per_group)
-        return group // groups, lane, group % groups
-
-    def region_order(coord):
-        return first_use[coord], min(map(physical_order, region_pages[coord])), coord
-
-    order = sorted(first_use, key=region_order)
     region_ids = {coord: i for i, coord in enumerate(order)}
     bounds = tuple((y * ph, x * pw, min(ph, rows - y * ph), min(pw, cols - x * pw))
                    for y, x in order)

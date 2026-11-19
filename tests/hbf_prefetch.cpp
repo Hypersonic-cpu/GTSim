@@ -10,7 +10,68 @@ static void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
+static void demand_priority() {
+    HBFConfig config;
+    config.backend = HBFBackend::HBFine;
+    auto& c = config.controller;
+    c.geometry = HBFGeometryProfile::GroupedPlanes;
+    c.dies_per_stack = 8;
+    c.planes_per_die = 96;
+    c.planes_per_command_group = 32;
+    c.banks_per_channel = 48;
+    c.read_target_GBps_per_stack = 768;
+    c.enable_read_sram = c.prioritize_demand = true;
+    c.read_sram_access_latency_ns = 20;
+    c.read_sram_bandwidth_GBps_per_stack = 1536;
+    c.sram_bytes_per_plane = 32768;
+    constexpr std::uint64_t page = 4096;
+    constexpr std::uint64_t stride = 24 * 32 * page;
+    auto device = make_hbf_backend(config, 1980, 0);
+    device->preload_region(0, 3 * stride, true);
+    const auto first = device->enqueue_prefetch(0, page);
+    const auto matching = device->enqueue_prefetch(stride, page);
+    const auto unrelated = device->enqueue_prefetch(2 * stride, page);
+    device->step(0);
+    require(device->device_counters().cumulative.at("prefetch_bytes") == page,
+            "prefetch queued behind a running Sense in the controller");
+    const auto alias = device->prefetch_alias(matching);
+    require(alias && device->try_submit(
+                {1, stride, 128, MemoryOperation::Read, MemoryTier::HBF, {}, alias}, 1),
+            "foreground could not enter ahead of queued prefetch");
+    require(device->device_counters().cumulative.at("prefetch_canceled_pages") == 1,
+            "demand failed to remove its queued fill");
+    int now = 1;
+    for (; now < 20000 && device->pending_requests(); ++now)
+        device->step(now);
+    require(now < 20000 && !device->prefetch_ready(unrelated),
+            "queued unrelated prefetch passed the demand");
+    for (; now < 30000 && device->pending_background_requests(); ++now)
+        device->step(now);
+    require(device->prefetch_ready(first) && device->prefetch_ready(unrelated) &&
+                !device->prefetch_ready(matching) &&
+                device->device_counters().cumulative.at("prefetch_bytes") == 2 * page,
+            "cancellation removed unrelated data or marked canceled data resident");
+    for (auto handle : {first, matching, unrelated}) device->release_prefetch(handle);
+
+    const auto single = device->enqueue_prefetch(0, page);
+    device->on_demand_miss(single, 0, 128);
+    require(device->pending_background_requests() == 0,
+            "fully canceled descriptor remained queued");
+    device->release_prefetch(single);
+
+    const auto span = device->enqueue_prefetch(stride, 2 * page);
+    device->on_demand_miss(span, stride, 128);
+    for (; now < 42000 && device->pending_background_requests(); ++now)
+        device->step(now);
+    const auto counters = device->device_counters().cumulative;
+    require(counters.at("prefetch_canceled_pages") == 3 &&
+                counters.at("prefetch_bytes") == 3 * page && !device->prefetch_ready(span),
+            "unadmitted multi-page descriptor lost its other page or became ready");
+    device->release_prefetch(span);
+}
+
 int main() {
+    demand_priority();
     HBFConfig config;
     config.backend = HBFBackend::HBFine;
     auto& c = config.controller;

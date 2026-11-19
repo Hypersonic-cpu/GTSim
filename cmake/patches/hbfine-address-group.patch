@@ -1,0 +1,74 @@
+--- a/include/hbfine/config.hpp
++++ b/include/hbfine/config.hpp
+@@ -16,6 +16,8 @@
+     int banks_per_channel{32};
+     int planes_per_bank{1};
+     int planes_per_command_group{1};
++    // Zero makes the physical address stripe follow the Sense command width.
++    int planes_per_address_group{0};
+     int blocks_per_plane{512};
+     int pages_per_block{512};
+     int page_bytes{4096};
+@@ -46,6 +48,11 @@
+     std::uint64_t base_die_sram_bytes_per_stack{40000000};
+ };
+ 
++inline int address_group_width(const Config& c) {
++    return c.planes_per_address_group == 0 ? c.planes_per_command_group
++                                          : c.planes_per_address_group;
++}
++
+ inline std::uint64_t capacity_bytes_per_stack(const Config& c) {
+     return static_cast<std::uint64_t>(c.dies_per_stack) * c.planes_per_die *
+            c.blocks_per_plane * c.pages_per_block * c.page_bytes;
+--- a/include/hbfine/address.hpp
++++ b/include/hbfine/address.hpp
+@@ -63,15 +63,16 @@
+     const auto offset = address - base;
+     if (c.geometry == GeometryProfile::GroupedPlanes) {
+         auto index = offset / c.page_bytes;
+-        const int lane = static_cast<int>(index % c.planes_per_command_group);
+-        index /= c.planes_per_command_group;
+-        const int groups = c.stacks * command_groups_per_stack(c);
++        const int width = address_group_width(c);
++        const int lane = static_cast<int>(index % width);
++        index /= width;
++        const int groups = c.stacks * c.dies_per_stack * (c.planes_per_die / width);
+         const int group = static_cast<int>(index % groups);
+         const auto page = index / groups;
+         Address result;
+         result.stack = group % c.stacks;
+         result.die = (group / c.stacks) % c.dies_per_stack;
+-        result.plane = (group / c.stacks / c.dies_per_stack) * c.planes_per_command_group + lane;
++        result.plane = (group / c.stacks / c.dies_per_stack) * width + lane;
+         const int physical_plane = result.die * c.planes_per_die + result.plane;
+         result.channel = physical_plane % c.host_channels_per_stack;
+         result.bank = physical_plane / c.host_channels_per_stack;
+@@ -117,9 +118,10 @@
+             a.bank != physical_plane / c.host_channels_per_stack)
+             throw std::invalid_argument("contradictory grouped HBF address");
+         const auto page = static_cast<std::uint64_t>(a.block) * c.pages_per_block + a.page;
+-        const auto group = page * c.stacks * command_groups_per_stack(c) + command_group_id(a, c);
+-        return base + (group * c.planes_per_command_group + a.plane % c.planes_per_command_group) *
+-                          c.page_bytes + a.byte;
++        const int width = address_group_width(c);
++        const int groups = c.stacks * c.dies_per_stack * (c.planes_per_die / width);
++        const int group = a.stack + c.stacks * (a.die + c.dies_per_stack * (a.plane / width));
++        return base + ((page * groups + group) * width + a.plane % width) * c.page_bytes + a.byte;
+     }
+     if (physical_plane / c.planes_per_bank != a.channel * c.banks_per_channel + a.bank)
+         throw std::invalid_argument("contradictory HBF Bank/Plane address");
+--- a/src/config.cpp
++++ b/src/config.cpp
+@@ -25,6 +25,11 @@
+         c.blocks_per_plane > 0 && c.blocks_per_plane <= 65536 &&
+         c.pages_per_block > 0 && c.pages_per_block <= 65536 &&
+         c.host_stripe_bytes == 4096;
++    if (c.planes_per_address_group != 0 &&
++        (!grouped_geometry || c.planes_per_address_group < 0 ||
++         c.planes_per_die % c.planes_per_address_group != 0 ||
++         c.planes_per_address_group % c.planes_per_command_group != 0))
++        throw std::invalid_argument("HBF address stripe must tile the die and align with Sense commands");
+     if (c.enable_read_sram &&
+         (c.allow_program || (!c.sram_bytes_per_plane && !c.base_die_sram_bytes_per_stack) ||
+          !valid_bandwidth(c.read_sram_access_latency_ns) ||

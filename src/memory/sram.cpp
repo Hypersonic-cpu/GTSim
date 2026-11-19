@@ -6,6 +6,7 @@
 #include <unordered_set>
 #include <algorithm>
 #include <deque>
+#include <list>
 #include <tuple>
 namespace GTSim {
 namespace {
@@ -18,6 +19,7 @@ public:
         std::uint64_t address{}, bytes{}, token{};
         std::optional<PrefetchBuffer> buffer;
         int admission_cycle{-1};
+        std::unordered_set<std::uint64_t> canceled_pages;
     };
 
     HardwarePrefetchEngine(std::size_t capacity, bool cancel_on_miss)
@@ -28,7 +30,7 @@ public:
                           std::optional<PrefetchBuffer> buffer) {
         if (pending_count_ >= capacity_) return 0;
         const auto id = next_id_++;
-        queued_.emplace(id, Descriptor{address, bytes, 0, buffer});
+        queued_.emplace(id, Descriptor{address, bytes, 0, buffer, -1, {}});
         order_.push_back(id);
         ++pending_count_;
         ++queued_total_;
@@ -56,7 +58,7 @@ public:
                 blocked_epoch_ = residency_epoch;
                 return;
             }
-            start(token);
+            start(token, found->second.canceled_pages);
             found->second.token = token;
             found->second.admission_cycle = now;
             order_.pop_front();
@@ -83,6 +85,26 @@ public:
         assert(pending_count_ > 0);
         --pending_count_;
         ++canceled_;
+        return true;
+    }
+
+    bool cancel_page(std::uint64_t handle, std::uint64_t address,
+                     std::uint64_t page_bytes) {
+        const auto found = queued_.find(handle);
+        if (found == queued_.end() || found->second.token ||
+            address < found->second.address ||
+            address - found->second.address >= found->second.bytes)
+            return false;
+        auto& descriptor = found->second;
+        if (!descriptor.canceled_pages.insert(address / page_bytes).second)
+            return false;
+        const auto first = descriptor.address / page_bytes;
+        const auto last = (descriptor.address + descriptor.bytes - 1) / page_bytes;
+        if (descriptor.canceled_pages.size() == last - first + 1) {
+            queued_.erase(found);
+            assert(pending_count_ > 0);
+            --pending_count_;
+        }
         return true;
     }
 
@@ -141,16 +163,19 @@ public:
                   config.controller.base_die_sram_bytes_per_stack},
           enabled_(config.controller.enable_read_sram &&
                    config.prefetch_engine.enabled),
+          demand_priority_(config.controller.prioritize_demand),
           prefetch_engine_(static_cast<std::size_t>(std::max(
                                1, config.prefetch_engine.queue_capacity)),
                            config.prefetch_engine.cancel_queued_on_demand_miss),
           base_(base),
           interleave_(config.prefetch_hyperpage_order),
           lanes_(config.controller.planes_per_command_group),
+          address_lanes_(hbfine::address_group_width(config.controller)),
           groups_(static_cast<std::uint64_t>(config.controller.stacks) *
                   config.controller.dies_per_stack *
                   config.controller.planes_per_die /
                   std::max(1, config.controller.planes_per_command_group)),
+          pending_fills_(demand_priority_ ? groups_ : 0),
           sram_(config_,
                 [this](auto address) { return backend_->locate(address); }) {
         if (interleave_ &&
@@ -161,6 +186,9 @@ public:
         if (enabled_ && !backend_->supports_sram_paths())
             throw std::invalid_argument(
                 "native backend does not support SRAM transfer paths");
+        if (demand_priority_ && (!enabled_ ||
+            config.controller.geometry != HBFGeometryProfile::GroupedPlanes))
+            throw std::invalid_argument("demand priority requires grouped HBF SRAM");
     }
     bool try_submit(const MemRequest& request, int now) override {
         assert(request.request_id < background_id_base);
@@ -182,7 +210,11 @@ public:
         routed.read_alias = 0;
         if (!backend_->try_submit(routed, now)) return false;
         if (request.read_alias) {
-            ++regions_.at(request.read_alias).consumers;
+            auto& region = regions_.at(request.read_alias);
+            ++region.consumers;
+            if (demand_priority_ && routed.read_path == MemoryReadPath::Host &&
+                request.operation == MemoryOperation::Read)
+                cancel_pending_pages(region, request.global_addr, request.size_bytes);
             if (routed.read_path == MemoryReadPath::Host) ++fallback_read_requests_;
             (routed.read_path == MemoryReadPath::Resident
                  ? resident_read_bytes_
@@ -194,9 +226,16 @@ public:
         (void)inserted;
         return true;
     }
+    void set_foreground_blocked(bool blocked) override {
+        foreground_blocked_ = blocked;
+    }
     std::vector<MemResponse> step(int now) override {
         advance_prefetch(now);
-        submit_background(now);
+        if (demand_priority_) {
+            if (!foreground_blocked_) submit_ready_prefetch(now);
+        } else {
+            submit_background(now);
+        }
         std::vector<MemResponse> result;
         for (auto response : backend_->step(now)) {
             if (auto fill = background_.find(response.request_id);
@@ -248,7 +287,7 @@ public:
         Region region;
         region.address = address;
         region.bytes = bytes;
-        if (interleave_) {
+        if (interleave_ || demand_priority_) {
             for (auto cursor = address; cursor < address + bytes;) {
                 const auto count = std::min<std::uint64_t>(
                     config_.page_bytes - cursor % config_.page_bytes,
@@ -256,15 +295,19 @@ public:
                 region.fills.push_back({cursor, count});
                 cursor += count;
             }
+        }
+        if (interleave_) {
             std::stable_sort(
                 region.fills.begin(), region.fills.end(),
                 [this](const auto& a, const auto& b) {
                     const auto key = [this](std::uint64_t address) {
                         const auto page =
                             (address - base_) / config_.page_bytes;
-                        return std::tuple{page / (groups_ * lanes_),
-                                          page % lanes_,
-                                          (page / lanes_) % groups_};
+                        const auto pages_per_hyperpage = groups_ * lanes_;
+                        return std::tuple{
+                            page / pages_per_hyperpage,
+                            page % address_lanes_,
+                            (page % pages_per_hyperpage) / address_lanes_};
                     };
                     return key(a.address) < key(b.address);
                 });
@@ -297,7 +340,9 @@ public:
                 return reserve_prefetch(descriptor.address, descriptor.bytes,
                                         descriptor.buffer);
             },
-            [this](std::uint64_t token) { start_prefetch(token); });
+            [this](std::uint64_t token, const auto& canceled_pages) {
+                begin_fill(token, canceled_pages);
+            });
     }
 
     std::uint64_t prefetch_alias(std::uint64_t handle) const override {
@@ -309,20 +354,48 @@ public:
 
     void on_demand_miss(std::uint64_t handle, std::uint64_t address,
                         std::uint64_t bytes) override {
-        prefetch_engine_.cancel(handle, address, bytes);
+        if (demand_priority_) {
+            // The demand is already in the foreground queue. Keep its
+            // matching pages out of the descriptor's future SRAM fills.
+            for (auto cursor = address; cursor < address + bytes;
+                 cursor += config_.page_bytes - cursor % config_.page_bytes)
+                canceled_pages_ += prefetch_engine_.cancel_page(
+                    handle, cursor, config_.page_bytes);
+        } else {
+            prefetch_engine_.cancel(handle, address, bytes);
+        }
     }
 
     void start_prefetch(std::uint64_t token) override {
+        begin_fill(token, {});
+    }
+
+    void begin_fill(std::uint64_t token,
+                    const std::unordered_set<std::uint64_t>& canceled_pages) {
         auto& region = regions_.at(token);
         if (region.started || region.released)
             throw std::invalid_argument("invalid prefetch start");
         region.started = true;
-        const auto position = std::lower_bound(active_regions_.begin(),
-                                               active_regions_.end(), token);
-        active_regions_.insert(position, token);
         ++started_fills_;
         ++active_fills_;
         peak_active_fills_ = std::max(peak_active_fills_, active_fills_);
+        if (demand_priority_) {
+            for (const auto& fill : region.fills) {
+                const auto page = fill.address / config_.page_bytes;
+                if (canceled_pages.contains(page)) {
+                    region.discarded += fill.bytes;
+                    continue;
+                }
+                auto& lane = pending_fills_.at(sense_unit(fill.address));
+                const auto it = lane.insert(lane.end(), {token, fill.address, fill.bytes});
+                region.queued_pages.emplace(page, it);
+            }
+            if (region.fill_retired()) --active_fills_;
+        } else {
+            const auto position = std::lower_bound(active_regions_.begin(),
+                                                   active_regions_.end(), token);
+            active_regions_.insert(position, token);
+        }
     }
 
     bool prefetch_ready(std::uint64_t token) const override {
@@ -377,6 +450,8 @@ public:
             counters.cumulative["prefetch_completed"] = completed_fills_;
             counters.cumulative["prefetch_canceled"] =
                 prefetch_engine_.canceled();
+            if (demand_priority_)
+                counters.cumulative["prefetch_canceled_pages"] = canceled_pages_;
             counters.cumulative["resident_read_bytes"] = resident_read_bytes_;
             counters.cumulative["fallback_read_bytes"] = fallback_read_bytes_;
             counters.cumulative["fallback_read_requests"] = fallback_read_requests_;
@@ -412,34 +487,78 @@ public:
 private:
     std::unique_ptr<MemoryBackend> backend_;
     ReadSramAllocator::Config config_;
-    bool enabled_;
+    bool enabled_, demand_priority_;
+    bool foreground_blocked_{};
     HardwarePrefetchEngine prefetch_engine_;
     std::uint64_t base_;
     bool interleave_;
-    std::uint64_t lanes_, groups_;
+    std::uint64_t lanes_, address_lanes_, groups_;
     static constexpr std::uint64_t background_id_base = std::uint64_t{1} << 63;
     struct Fill {
         std::uint64_t address, bytes;
     };
+    struct Background {
+        std::uint64_t token{}, address{}, bytes{};
+    };
+    using FillQueue = std::list<Background>;
+    std::vector<FillQueue> pending_fills_;
     struct Region {
         std::uint64_t address{}, bytes{}, submitted{}, outstanding{},
-            consumers{};
+            consumers{}, discarded{};
         bool started{}, released{}, failed{};
         ReadSramAllocator::Reservation reservation;
         std::unordered_set<std::uint64_t> ready_pages;
         std::vector<Fill> fills;
+        std::unordered_map<std::uint64_t, FillQueue::iterator> queued_pages;
         std::size_t next_fill{};
         int ready_cycle{-1};
         bool ready() const {
             return started && !failed && submitted == bytes && !outstanding;
         }
         bool fill_retired() const {
-            return !started || (!outstanding && (failed || submitted == bytes));
+            return !started || (!outstanding &&
+                ((failed && queued_pages.empty()) || submitted + discarded == bytes));
         }
     };
-    struct Background {
-        std::uint64_t token{}, address{}, bytes{};
-    };
+    std::size_t sense_unit(std::uint64_t address) const {
+        const auto a = backend_->locate(address);
+        return ((a.stack * config_.dies_per_stack + a.die) *
+                config_.planes_per_die + a.plane) / lanes_;
+    }
+
+    void cancel_pending_pages(Region& region, std::uint64_t address, std::uint64_t bytes) {
+        const bool was_retired = region.fill_retired();
+        for (auto cursor = address; cursor < address + bytes;
+             cursor += config_.page_bytes - cursor % config_.page_bytes) {
+            const auto entry = region.queued_pages.find(cursor / config_.page_bytes);
+            if (entry == region.queued_pages.end()) continue;
+            const auto fill = entry->second;
+            region.discarded += fill->bytes;
+            pending_fills_[sense_unit(fill->address)].erase(fill);
+            region.queued_pages.erase(entry);
+            ++canceled_pages_;
+        }
+        if (!was_retired && region.fill_retired()) --active_fills_;
+    }
+
+    void submit_ready_prefetch(int time) {
+        for (auto& lane : pending_fills_) {
+            while (!lane.empty()) {
+                const auto fill = lane.front();
+                auto& region = regions_.at(fill.token);
+                const MemRequest request{next_background_id_, fill.address,
+                    static_cast<int>(fill.bytes), MemoryOperation::Read,
+                    MemoryTier::HBF, {}, 0, MemoryReadPath::Prefetch};
+                if (!backend_->try_submit(request, time)) break;
+                background_.emplace(next_background_id_++, fill);
+                region.submitted += fill.bytes;
+                ++region.outstanding;
+                prefetch_bytes_ += fill.bytes;
+                region.queued_pages.erase(fill.address / config_.page_bytes);
+                lane.pop_front();
+            }
+        }
+    }
     void submit_background(int time) {
         while (!active_regions_.empty()) {
             const auto token = active_regions_.front();
@@ -513,6 +632,7 @@ private:
     std::uint64_t prefetch_bytes_{}, resident_read_bytes_{},
         fallback_read_bytes_{};
     std::uint64_t fallback_read_requests_{};
+    std::uint64_t canceled_pages_{};
     std::unordered_map<std::uint64_t, MemRequest> pending_;
 };
 } // namespace

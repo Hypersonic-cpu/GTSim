@@ -373,7 +373,7 @@ void Simulator::print_statistics(bool verbose) {
     *output_stream << "\n";
 }
 
-bool Simulator::run(int max_cycles, bool verbose) {
+bool Simulator::run(int max_cycles, bool verbose, bool drain_foreground) {
     print_configuration(verbose);
 
     if (cycle == 0 && config.startup_delay_cycles > 0) {
@@ -393,17 +393,21 @@ bool Simulator::run(int max_cycles, bool verbose) {
             background_cycles_at_device_complete =
                 simulated_gpu->memory_system->background_cycles();
             int drain_cycle = cycle;
-            while (!simulated_gpu->memory_system->foreground_idle() &&
+            while (drain_foreground &&
+                   !simulated_gpu->memory_system->foreground_idle() &&
                    drain_cycle < max_cycles) {
                 simulated_gpu->memory_system->step(++drain_cycle);
             }
-            if (!simulated_gpu->memory_system->foreground_idle()) {
+            if (drain_foreground &&
+                !simulated_gpu->memory_system->foreground_idle()) {
                 *output_stream << "Memory drain timed out at cycle "
                                << drain_cycle << "\n";
                 return false;
             }
             memory_drain_cycle = drain_cycle;
-            *output_stream << "Memory drained at cycle: " << drain_cycle
+            *output_stream << (drain_foreground ? "Memory drained at cycle: "
+                                                : "DAG completed at cycle: ")
+                           << drain_cycle
                            << "\n";
             print_statistics(verbose);
             print_results();
@@ -1439,9 +1443,10 @@ void Simulator::attach_graph(DAG& graph) {
     KernelExecutionSession::attach(*this, graph);
 }
 
-bool Simulator::run_active_graph(int max_cycles, bool verbose) {
+bool Simulator::run_active_graph(int max_cycles, bool verbose,
+                                 bool drain_foreground) {
     if (!dag) throw std::logic_error("no active kernel graph");
-    return run(max_cycles, verbose);
+    return run(max_cycles, verbose, drain_foreground);
 }
 
 void Simulator::verify_retired() const {

@@ -65,4 +65,38 @@ int main() {
         << "4 group senses, " << stats.sensed_bytes << " NAND bytes, "
         << stats.host_read_bytes << " host bytes, "
         << "concurrent groups and serialized same-group offsets verified\n";
+
+    c.stacks = 4;
+    auto single_plane = c;
+    single_plane.planes_per_command_group = 1;
+    single_plane.planes_per_address_group = 32;
+    hbfine::validate_config(single_plane);
+    std::array<int, 4 * 8 * 96> pages_per_plane{};
+    for (std::uint64_t offset = 0; offset < 64 * 1024 * 1024; offset += 4096) {
+        const auto address = base + offset;
+        const auto original = hbfine::decode_address(address, base, c);
+        const auto mapped = hbfine::decode_address(address, base, single_plane);
+        assert(original.stack == mapped.stack && original.die == mapped.die &&
+               original.plane == mapped.plane && original.block == mapped.block &&
+               original.page == mapped.page);
+        assert(hbfine::encode_address(mapped, base, single_plane) == address);
+        const auto read = hbfine::map_read(mapped, address, base, single_plane);
+        assert(read.plane_count == 1 && read.buffer_key == address &&
+               read.first_plane == hbfine::physical_plane_id(mapped, single_plane));
+        ++pages_per_plane[read.first_plane];
+    }
+    for (int count : pages_per_plane) assert(count == 5 || count == 6);
+    GTSim::HBFMegapageAllocator single_plane_allocator(base, single_plane);
+    assert(single_plane_allocator.allocate(mp + 64).megapage_bytes == mp);
+    assert(single_plane_allocator.allocate(mp).base == base + 2 * mp);
+
+    hbfine::Controller independent(single_plane, base, 16);
+    independent.preload_region(base, mp);
+    assert(independent.try_submit({0, base, 64, hbfine::Operation::Read}, 0));
+    assert(independent.try_submit({1, base + 4096, 64, hbfine::Operation::Read}, 0));
+    assert(independent.advance(4100000).size() == 2);
+    assert(independent.statistics().senses == 2 &&
+           independent.statistics().sensed_bytes == 8192);
+    std::cout << "Original 64 MiB placement across all 3072 planes verified; "
+                 "two independent 4 KiB senses within one address group\n";
 }

@@ -106,6 +106,7 @@ public:
         throw std::invalid_argument("device does not support queued prefetch");
     }
     virtual void advance_prefetch(int) {}
+    virtual void set_foreground_blocked(bool) {}
     virtual std::uint64_t prefetch_alias(std::uint64_t handle) const {
         return handle;
     }

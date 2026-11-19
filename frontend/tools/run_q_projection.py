@@ -27,7 +27,7 @@ MEMORIES = {
 }
 
 
-def compile_case(schedule, hardware, *, diagnostic=None):
+def compile_case(schedule, hardware, *, diagnostic=None, memory=None):
     source = parse_file(SOURCE)
     params = dict(BN=schedule.bn, BK=schedule.bk, SPLIT_K=schedule.split_k)
     params.update(diagnostic or {})
@@ -43,9 +43,10 @@ def compile_case(schedule, hardware, *, diagnostic=None):
     )
     lookahead = None
     if schedule.ahead:
-        layout = PhysicalLayout.from_memory_yaml(MEMORIES[hardware])
+        memory = memory or MEMORIES[hardware]
+        layout = PhysicalLayout.from_memory_yaml(memory)
         base = layout.bases(flow.tensors, root)["W_q"]
-        capacity = int(_yaml_scalars(MEMORIES[hardware])["hbf.prefetch_engine.queue_capacity"])
+        capacity = int(_yaml_scalars(memory)["hbf.prefetch_engine.queue_capacity"])
         lookahead = build_regions(schedule, next(t for t in tensors if t.name == "W_q"),
                                   layout, base, capacity)
     summary = validate_native_contract(arch, tensors, root, schedule)
@@ -137,7 +138,8 @@ def write_ir(output, flow, arch):
 def simulate(args, schedule, compiled):
     params, source, _, arch, tensors, lookahead, summary = compiled
     simulation = SimpleNamespace(
-        **vars(args), memory=MEMORIES[args.hardware], architecture=ARCHITECTURE, lib=LIBRARY,
+        **vars(args), memory=getattr(args, "memory_config", None) or MEMORIES[args.hardware],
+        architecture=ARCHITECTURE, lib=LIBRARY,
         source=SOURCE, params=None, prefetch="on" if lookahead else "off",
         max_frame=1 << 20, max_cycles=10**9, focus_launch=None, focus_expert=None,
         context_length=None, gemm_bm=BM, gemm_bn=schedule.bn, gemm_bk=schedule.bk,
@@ -145,13 +147,17 @@ def simulate(args, schedule, compiled):
     run_streaming_interface(
         simulation, params, source, arch.regions, arch, None, tensors, {}, None, {},
         {"W_q": "HBF" if args.hardware == "4f1m" else "HBM"}, compile_metadata=summary,
-        producer_options=dict(prefetch_windows=False, lookahead_regions=(
+        producer_options=dict(prefetch_windows=False, complete_at_last_node=True,
+                              prioritize_hbf_demand=lookahead is not None, lookahead_regions=(
             {arch.regions[0].symbol: lookahead} if lookahead else {})),
         provenance_extra=dict(candidate_fingerprint=args.fingerprint, hardware=args.hardware,
+                              completion_policy="last_dag_node",
+                              hbf_demand_priority=lookahead is not None,
                               effective_flowir_parameters=summary))
     result = json.loads((args.out / "result.json").read_text())
     timing = result["timing"]
-    if timing["total_cycles"] <= 0 or len(timing["per_kernel"]) != len(arch.regions):
+    if (timing["total_cycles"] <= 0 or len(timing["per_kernel"]) != len(arch.regions)
+            or timing["total_cycles"] != timing["per_kernel"][-1]["device_complete_cycle"]):
         raise RuntimeError("missing validated simulation timing")
     gemm = timing["per_kernel"][0]
     if gemm["cta_count"] != summary["persistent_ctas"] or (
@@ -170,6 +176,7 @@ def main():
     parser.add_argument("--pf-bk", type=int, default=0)
     parser.add_argument("--ahead", type=int, default=0)
     parser.add_argument("--hardware", choices=MEMORIES, required=True)
+    parser.add_argument("--memory-config", type=Path)
     parser.add_argument("--runner", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--fingerprint")
@@ -181,7 +188,7 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     summary_path = args.out / "compile_summary.json"
     try:
-        compiled = compile_case(schedule, args.hardware)
+        compiled = compile_case(schedule, args.hardware, memory=args.memory_config)
     except Infeasible as error:
         summary_path.write_text(json.dumps(dict(status="INFEASIBLE", reason=str(error),
                                                 parameters=asdict(schedule)), indent=2) + "\n")

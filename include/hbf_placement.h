@@ -13,7 +13,7 @@ struct HBFPhysicalSpan {
 };
 
 // A tensor occupies a contiguous run of physical Megapages. The address codec
-// stripes those pages over command groups, independent of tensor indexing.
+// stripes those pages over address groups, independent of tensor indexing.
 struct HBFTensorPlacement {
     std::uint64_t base;
     std::uint64_t logical_bytes;
@@ -37,7 +37,7 @@ public:
             throw std::invalid_argument(
                 "Megapage placement requires grouped HBF geometry");
         megapage_bytes_ = static_cast<std::uint64_t>(config.page_bytes) *
-                          config.planes_per_command_group;
+                          hbfine::address_group_width(config);
         capacity_ = hbfine::capacity_bytes_per_stack(config) * config.stacks;
         if (base % config.page_bytes ||
             base > std::numeric_limits<std::uint64_t>::max() - capacity_)

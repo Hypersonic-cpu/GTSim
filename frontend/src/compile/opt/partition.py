@@ -81,6 +81,7 @@ class PhysicalLayout:
     hbf_base: int = 0
     address_mapping_policy: str = "megapage_round_robin"
     align_tensors_to_command_group: bool = True
+    planes_per_address_group: int = 0
 
     @classmethod
     def from_memory_yaml(cls, path):
@@ -97,11 +98,16 @@ class PhysicalLayout:
             int(values.get("address_layout.hbf_base", 0)),
             values.get("hbf.address_mapping_policy", "megapage_round_robin"),
             bool(values.get("hbf.align_tensors_to_command_group", True)),
+            int(values.get(prefix + "planes_per_address_group", 0)),
         )
 
     @property
+    def address_group_width(self):
+        return self.planes_per_address_group or self.planes_per_command_group
+
+    @property
     def group_bytes(self):
-        return self.page_bytes * self.planes_per_command_group
+        return self.page_bytes * self.address_group_width
 
     @property
     def plane_bytes(self):
@@ -115,7 +121,7 @@ class PhysicalLayout:
         """Return the same (stack, plane) mapping used by grouped HBFine."""
         if page < 0:
             raise ValueError("negative physical page")
-        lanes = self.planes_per_command_group
+        lanes = self.address_group_width
         if self.address_mapping_policy != "megapage_round_robin":
             raise ValueError("only megapage_round_robin is implemented by HBF backends")
         if lanes <= 0 or self.planes_per_die % lanes:

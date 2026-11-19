@@ -24,6 +24,7 @@ struct PrefetchWindowTiming {
 struct PrefetchRegionTiming {
     int enqueue_cycle{-1}, ready_cycle{-1}, first_use_cycle{-1},
         last_consumer_complete_cycle{-1};
+    int enqueue_target_node{-1}, enqueue_trigger_node{-1};
     std::uint64_t bytes{};
     bool ready_at_first_use{};
 };
