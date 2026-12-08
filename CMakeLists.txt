@@ -186,6 +186,11 @@ if(BUILD_TESTING)
                 --build-dir ${CMAKE_CURRENT_BINARY_DIR})
       set_tests_properties(q_projection_lookahead PROPERTIES
         TIMEOUT 180 WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+      add_test(NAME attention_dataflow_contract
+        COMMAND ${CMAKE_COMMAND} -E env
+          "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/frontend/src"
+          ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/frontend/tests/test_attention_dataflow.py)
+      set_tests_properties(attention_dataflow_contract PROPERTIES TIMEOUT 180)
     endif()
   endif()
 endif()

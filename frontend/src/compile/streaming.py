@@ -235,6 +235,8 @@ class ExecutionIRProducer:
                if self.options.get("complete_at_last_node") else {}),
             **({"prioritize_hbf_demand": True}
                if self.options.get("prioritize_hbf_demand") else {}),
+            **({"measure_operations": self.options["measure_operations"]}
+               if self.options.get("measure_operations") else {}),
         )
         for tensor in self.plan.tensors:
             writer.send(
@@ -310,6 +312,9 @@ class ExecutionIRProducer:
             ctas = []
             loads = []
             lookahead = self.options.get("lookahead_regions", {}).get(launch_id)
+            access_counts = self.options.get("tensor_accesses")
+            if access_counts is not None:
+                access_counts = access_counts.setdefault(launch_id, {})
             consumers = []
             store_areas = {}
             instruction_batch = []
@@ -343,6 +348,16 @@ class ExecutionIRProducer:
 
             def emit_instruction(node):
                 nonlocal instruction_batch_bytes
+                if access_counts is not None and node.tensor is not None and node.opcode in (
+                    A.NativeOpcode.TMA_LOAD.value, A.NativeOpcode.TMA_STORE.value
+                ):
+                    key = "load" if node.opcode == A.NativeOpcode.TMA_LOAD.value else "store"
+                    record = access_counts.setdefault(tensors[node.tensor].name, {})
+                    record[key + "_ops"] = record.get(key + "_ops", 0) + 1
+                    element_bytes = 2 if node.dtype in (A.DataType.BF16, A.DataType.FP16) else 4
+                    record[key + "_bytes"] = (
+                        record.get(key + "_bytes", 0) + element_bytes * node.tile[2] * node.tile[3]
+                    )
                 instruction = {
                     "id": node.id,
                     "name": node.name,
@@ -382,7 +397,7 @@ class ExecutionIRProducer:
                     node.opcode == A.NativeOpcode.TMA_LOAD.value
                     and node.tensor is not None
                 ):
-                    if lookahead is not None and node.tensor == lookahead.tensor:
+                    if lookahead is not None and lookahead.accepts(node.tensor):
                         consumers.append(lookahead.consumer(node))
                     elif self.options.get("prefetch_windows", True):
                         loads.append((

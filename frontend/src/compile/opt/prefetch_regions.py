@@ -21,6 +21,9 @@ class PrefetchRegions:
     region_ids: dict[tuple[int, int], int]
     summary: dict
 
+    def accepts(self, tensor):
+        return tensor == self.tensor
+
     def consumer(self, node):
         r, c, h, w = node.tile
         ph, pw = self.tile

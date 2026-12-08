@@ -76,15 +76,20 @@ def _flowop(op):
         return (
             f"%{role}, "
             + event
-            + f"flow.load_async @{op.id} {region(op.region)} to {op.destination} by %producer{deps}{capabilities} : tensor<{ty}>"
+            + f"flow.load_async @{op.id} {region(op.region)}"
+            + (f" to {op.destination}" if op.destination else "")
+            + " by %producer"
+            + (f" slots[{slot}]" if slot else "")
+            + f"{deps}{capabilities} : tensor<{ty}>"
         )
     if op.kind == A.OpKind.MATRIX:
         result = op.results[0]
         ty = "x".join(map(str, result.shape)) + "x" + enum(result.dtype)
         return (
-            f"%{role}, "
-            + event
-            + f"flow.matmul @{op.id}{implements} {reads} on_tile<{region(op.region)}> by %matrix{deps}{capabilities} : tensor<{ty}>"
+            (f"%{role}, {event}" if event else f"%{role} = ")
+            + f"flow.matmul @{op.id}{implements} {reads}"
+            + (f" on_tile<{region(op.region)}>" if op.region else "")
+            + f" by %matrix{deps}{capabilities} : tensor<{ty}>"
         )
     return (
         event

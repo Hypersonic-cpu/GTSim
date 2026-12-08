@@ -1,0 +1,25 @@
+prog.program @qwen_decode_attention {
+  static.param %B : index
+  static.param %HQ : index
+  static.param %HKV : index
+  static.param %D : index
+  static.param %CONTEXTS : index_list
+  static.param %NUM_SMS : index
+  static.let %TARGET = 'sm90'
+  static.let %QKV_DTYPE = 'bf16'
+  static.let %OUTPUT_DTYPE = 'bf16'
+  static.let %QROWS = %B*%HQ
+  static.let %CACHE_ROWS = (sum(%CONTEXTS)+%B)*%HKV
+  prog.tensor @Q : tensor<QROWSxDx%QKV_DTYPE> storage<HBM> external readonly
+  prog.tensor @K : tensor<CACHE_ROWSxDx%QKV_DTYPE> storage<HBM> external readonly
+  prog.tensor @V : tensor<CACHE_ROWSxDx%QKV_DTYPE> storage<HBM> external readonly
+  prog.tensor @O : tensor<QROWSxDx%OUTPUT_DTYPE> storage<HBM>
+  prog.stream @compute ordered {
+    %O, !done = prog.launch @attention
+        callee<@qwen_decode_attention> implementation<@attention_dataflow>
+        inputs[@Q,@K,@V] outputs[@O]
+        attrs{B=%B,HQ=%HQ,HKV=%HKV,D=%D,CONTEXTS=%CONTEXTS,NUM_SMS=%NUM_SMS}
+    prog.synchronize @compute after[!done]
+  }
+  prog.return @O after[!done]
+}

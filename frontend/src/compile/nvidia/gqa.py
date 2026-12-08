@@ -7,7 +7,7 @@ from ..bind import bind_data_types
 from ..static import Resolver
 
 
-def specialize_attention(region, root, tensors, inputs, outputs):
+def specialize_attention(region, root, tensors, inputs, outputs, *, allow_unsplit=False):
     packed = region.origin == "fa3_gqa_decode_split"
     combine = region.origin == "fa3_gqa_combine"
     if not (packed or combine):
@@ -31,7 +31,8 @@ def specialize_attention(region, root, tensors, inputs, outputs):
         if active and (
             min(b, hq, hkv, d, r, tile, stages) <= 0 or hq % hkv
             or r > hq // hkv or len(contexts) != b
-            or any(c < 0 for c in contexts) or not 2 <= s <= min(contexts) + 1
+            or any(c < 0 for c in contexts)
+            or not (1 if allow_unsplit else 2) <= s <= min(contexts) + 1
         ):
             raise ValueError("invalid GQA geometry or split count (packed Split-KV requires nonempty splits and S >= 2)")
         if active and (d % 8 or d > 256 or tile > 256):

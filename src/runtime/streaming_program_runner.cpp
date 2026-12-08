@@ -20,6 +20,7 @@ struct ProgramBeginWire {
     int launch_overhead_cycles{};
     bool complete_at_last_node{};
     bool prioritize_hbf_demand{};
+    std::vector<std::string> measure_operations;
 };
 struct TensorDefWire {
     int id{};
@@ -86,13 +87,32 @@ std::uint64_t covered_cycles(std::vector<CycleSpan>& spans) {
 
 // Use completed DAG timestamps only. In-flight coverage includes waiting for
 // completion and is not a count of physical pipeline issue-busy cycles.
-void measure_kernel(const DAG& dag, int sms, KernelTiming& timing) {
+void measure_kernel(const DAG& dag, int sms, KernelTiming& timing,
+                    const std::vector<std::string>& measured_operations) {
     std::map<std::string, std::map<int, std::vector<CycleSpan>>> pipeline_spans;
     std::map<int, CycleSpan> cta_spans;
     std::map<int, int> cta_sms;
+    std::vector<std::pair<std::string, OperationTiming*>> prefixes;
+    for (const auto& operation : measured_operations) {
+        auto& measurement = timing.operations[operation];
+        prefixes.emplace_back(timing.id + "_" + operation + "_", &measurement);
+    }
+    const auto measurement_for = [&](const DAGNode& node) -> OperationTiming* {
+        for (const auto& [prefix, measurement] : prefixes) {
+            if (node.name.starts_with(prefix)) return measurement;
+        }
+        return nullptr;
+    };
     const DAGNode* last = nullptr;
     for (const auto* node : dag.nodes) {
         if (node->start < 0 || node->end < node->start) continue;
+        if (auto* operation = measurement_for(*node)) {
+            if (operation->start_cycle < 0 || node->start < operation->start_cycle)
+                operation->start_cycle = node->start;
+            operation->end_cycle = std::max(operation->end_cycle, node->end);
+            ++operation->instructions;
+            operation->node_cycles += node->end - node->start;
+        }
         auto [cta, inserted] = cta_spans.try_emplace(
             node->thread_block_id, node->start, node->end);
         if (!inserted) {
@@ -139,6 +159,8 @@ void measure_kernel(const DAG& dag, int sms, KernelTiming& timing) {
         const auto begin = std::min(last->start, cursor);
         const auto elapsed = cursor - begin;
         timing.dependency_path_cycles[last->pipeline_type] += elapsed;
+        if (auto* operation = measurement_for(*last))
+            operation->critical_path_cycles += elapsed;
         if (last->pipeline_iteration >= 0)
             iteration_cycles[last->pipeline_iteration] += elapsed;
         const DAGNode* predecessor = nullptr;
@@ -207,6 +229,7 @@ void StreamingProgramRunner::receive_program_manifest() {
     symbol_ = begin.symbol;
     launch_overhead_cycles_ = begin.launch_overhead_cycles;
     complete_at_last_node_ = begin.complete_at_last_node;
+    measured_operations_ = begin.measure_operations;
     if (begin.prioritize_hbf_demand) {
         if (config_.memory.hbf.backend != HBFBackend::HBFine)
             throw std::invalid_argument("HBF demand priority requires HBFine");
@@ -565,7 +588,8 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
             launch_timing.l2_read_hit_bytes = l2_after.hit_bytes - l2_before.hit_bytes;
             launch_timing.l2_read_merged_bytes = l2_after.merged_bytes - l2_before.merged_bytes;
             launch_timing.l2_read_miss_bytes = l2_after.miss_bytes - l2_before.miss_bytes;
-            measure_kernel(*active_dag, simulator_->config.num_sms, launch_timing);
+            measure_kernel(*active_dag, simulator_->config.num_sms, launch_timing,
+                           measured_operations_);
             if (terminal) {
                 terminal_dag_ = std::move(active_dag);
             } else {

@@ -29,6 +29,11 @@ struct PrefetchRegionTiming {
     bool ready_at_first_use{};
 };
 
+struct OperationTiming {
+    int start_cycle{-1}, end_cycle{-1};
+    std::uint64_t instructions{}, node_cycles{}, critical_path_cycles{};
+};
+
 struct KernelTiming {
     std::string id, state;
     int launch_cycle{}, start_cycle{}, device_complete_cycle{},
@@ -41,6 +46,7 @@ struct KernelTiming {
     std::uint64_t active_sm_cycles{};
     std::map<std::string, double> pipeline_inflight_fraction;
     std::map<std::string, std::uint64_t> dependency_path_cycles;
+    std::map<std::string, OperationTiming> operations;
     std::uint64_t dependency_path_wait_cycles{};
     int critical_path_cta{-1}, longest_path_iteration{-1};
     std::uint64_t longest_path_iteration_cycles{};
