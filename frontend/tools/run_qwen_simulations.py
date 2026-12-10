@@ -301,6 +301,7 @@ def run_streaming_interface(
         "focus_launch": args.focus_launch,
         "focus_expert": args.focus_expert,
         "launch_overhead_cycles": plan.launch_overhead_cycles,
+        "measure_memory_operations": (producer_options or {}).get("measure_memory_operations", []),
         "max_frame": args.max_frame,
         "runner_sha256": sha(args.runner),
         "max_cycles": args.max_cycles,
@@ -480,6 +481,8 @@ def main():
     parser.add_argument("--max-cycles", type=int)
     parser.add_argument("--max-frame", type=int, default=1 << 20)
     parser.add_argument("--compile-only", action="store_true")
+    parser.add_argument("--measure-memory-operation", action="append", default=[],
+                        help="Record TMA coordinates and cycles for this Flow operation name")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if not 0 < args.max_frame <= 0xFFFFFFFF:
@@ -629,6 +632,7 @@ def main():
         placements,
         flashaccel=flashaccel_policy is not None,
         compile_metadata=compile_metadata,
+        producer_options={"measure_memory_operations": args.measure_memory_operation},
     )
 
 

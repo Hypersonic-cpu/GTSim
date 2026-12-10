@@ -46,7 +46,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="gtsim-stream-lifetime-") as name:
         directory = Path(name)
         normal = subprocess.run(
-            command(root, runner, directory / "normal"),
+            command(root, runner, directory / "normal")
+            + ["--measure-memory-operation", "load_A"],
             cwd=root,
             env=environment,
             text=True,
@@ -62,6 +63,17 @@ def main():
             kernel["state"] != "COMPLETED" for kernel in timing["per_kernel"]
         ):
             raise AssertionError("multi-kernel retirement state is incomplete")
+
+        observed = [
+            kernel["memory_operations"]["load_A"] for kernel in timing["per_kernel"]
+        ]
+        for events, tensor in zip(observed, ("X", "H"), strict=True):
+            if not events or any(
+                e["tensor"] != tensor or e["rows"] <= 0 or e["columns"] <= 0
+                or not 0 <= e["issue_cycle"] <= e["complete_cycle"]
+                for e in events
+            ):
+                raise AssertionError("requested TMA coordinate/timestamp data is invalid")
 
         timeout = subprocess.run(
             command(root, runner, directory / "timeout", max_cycles=1),

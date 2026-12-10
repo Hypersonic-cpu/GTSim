@@ -34,6 +34,12 @@ struct OperationTiming {
     std::uint64_t instructions{}, node_cycles{}, critical_path_cycles{};
 };
 
+struct MemoryOperationTiming {
+    std::string tensor;
+    int cta{}, row{}, column{}, rows{}, columns{}, element_bytes{};
+    int issue_cycle{}, complete_cycle{};
+};
+
 struct KernelTiming {
     std::string id, state;
     int launch_cycle{}, start_cycle{}, device_complete_cycle{},
@@ -47,6 +53,7 @@ struct KernelTiming {
     std::map<std::string, double> pipeline_inflight_fraction;
     std::map<std::string, std::uint64_t> dependency_path_cycles;
     std::map<std::string, OperationTiming> operations;
+    std::map<std::string, std::vector<MemoryOperationTiming>> memory_operations;
     std::uint64_t dependency_path_wait_cycles{};
     int critical_path_cta{-1}, longest_path_iteration{-1};
     std::uint64_t longest_path_iteration_cycles{};

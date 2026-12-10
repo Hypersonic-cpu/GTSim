@@ -237,6 +237,8 @@ class ExecutionIRProducer:
                if self.options.get("prioritize_hbf_demand") else {}),
             **({"measure_operations": self.options["measure_operations"]}
                if self.options.get("measure_operations") else {}),
+            **({"measure_memory_operations": self.options["measure_memory_operations"]}
+               if self.options.get("measure_memory_operations") else {}),
         )
         for tensor in self.plan.tensors:
             writer.send(

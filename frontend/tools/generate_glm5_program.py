@@ -9,6 +9,8 @@ import numpy as np
 from bind_glm5_attention import indexer_parameters, parameters
 from glm5_trace import MODEL_PATH, load_model, load_trace, sha256, source_layer
 
+ATTENTION_SPLITS = 8
+
 
 class Program:
     def __init__(self, name):
@@ -331,7 +333,7 @@ def build(model, trace, routes, layers, row, queries, layout, index_layout, tier
     x = "hidden_input"
     indices = static_ids = None
     for layer in layers:
-        attn = parameters(model, trace, layer, row, queries, layout, 8, 32, 2, sms)
+        attn = parameters(model, trace, layer, row, queries, layout, ATTENTION_SPLITS, 32, 2, sms)
         block = GlmBlock(program, model, layer, attn, positions, tier, layout, sms)
         attention_in = block.norm("input_norm", x, h)
         q_a, q, staged = block.project_mla(attention_in)
@@ -380,7 +382,8 @@ def main():
         "request_count": trace.metadata["request_count"], "inference_stage": "prefill",
         "context_length": trace.metadata["context_length"], "positions": params["POSITIONS"],
         "layers": layers, "layout": args.layout, "index_layout": args.index_layout,
-        "history_tier": args.history_tier, "moe_routing": route_metadata,
+        "history_tier": args.history_tier, "attention_splits": ATTENTION_SPLITS,
+        "moe_routing": route_metadata,
         "program_sha256": sha256(source), "params_sha256": sha256(args.out/"params.json"),
     }
     (args.out/"workload.json").write_text(json.dumps(manifest, indent=2)+"\n")

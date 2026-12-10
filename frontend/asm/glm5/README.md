@@ -107,3 +107,12 @@ capacity by tier, as well as logical and padded instruction FLOPs. The
 eight-layer program requires a larger abstract address space than a
 physical 80-GiB H100. The H100 execution profile provides timing parameters
 for that validation; it does not establish the capacity of a physical system.
+
+To record per-query selector-to-use windows, pass
+`--measure-memory-operation topk_out --measure-memory-operation kv_row`
+to the streaming runner and run `report_glm5_selector_windows.py` with the
+workload directory and resulting `result.json`. Each sample measures the
+first history-page TMA issue in a query after the producing Top-K row
+completed. For an IndexShare layer the producer is its earlier full
+indexer layer. Run with `--pages` to save individual page timestamps for
+comparison with controller misses.
