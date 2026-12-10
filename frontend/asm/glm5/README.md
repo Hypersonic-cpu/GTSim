@@ -39,3 +39,19 @@ Layers 11–13 follow the same pattern with layer 10. The synthetic MoE archive
 supplies unique expert IDs per query and normalized equal mixture weights.
 Uniform and Zipf-like sampling change expert load, with independent seeded
 random streams for each layer.
+
+## Trace-driven Sparse MLA
+
+The standalone program takes projected Q, historical KV and selections as
+inputs. It counts the index tensor load, one indirect KV row load per
+selection, split MLA math and the output combine. The timing schedule is a
+GTSim reference schedule awaiting GPU microbenchmark calibration. Its raw
+KV tensor uses 32-bit storage words to represent the requested MLA format.
+
+```sh
+python3 frontend/tools/bind_glm5_attention.py /tmp/glm-128k.npz --layer 6 \
+  --layout packed_fp8 --sms 132 --output /tmp/glm-mla-params.json
+PYTHONPATH=frontend/src python3 -m compile.run_text \
+  frontend/asm/glm5/sparse_attention.progir --lib frontend/lib \
+  --params /tmp/glm-mla-params.json
+```
