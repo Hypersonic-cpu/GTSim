@@ -52,8 +52,7 @@ MemorySystem::MemorySystem(int cache_size_bytes, int line_size_bytes,
         });
         for (const auto* tensor : preloaded) {
             const auto bytes = (tensor->byte_size() + 4095) / 4096 * 4096;
-            hbf_->preload_region(tensor->global_base_address, bytes,
-                                 tensor->read_only);
+            hbf_->preload_tensor(*tensor, bytes);
         }
     }
     report_placement_override();

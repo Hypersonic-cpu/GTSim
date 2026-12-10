@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <stdexcept>
 #include <string>
+#include <vector>
 #include "memory_layout.h"
 #include <hbfine/config.hpp>
 
@@ -52,6 +53,21 @@ struct HBMConfig {
     std::uint64_t statistics_interval_ps{};
 };
 
+struct FlashLabOnlineReadConfig {
+    bool enabled{};
+    std::string scheduler{"fifo"};
+    std::vector<std::string> cache_tensor_suffixes{"_kv_history"};
+    int pending_pages_per_channel{32};
+    int mshrs_per_stack{1024};
+    std::uint64_t queue_bytes_per_stack{256 * 1024};
+    std::uint64_t fast_memory_bytes_per_stack{2ULL << 30};
+    std::uint64_t kv_cache_bytes_per_stack{};
+    double command_interval_ns{125};
+    double fast_memory_latency_ns{50};
+    double fast_memory_bandwidth_GBps_per_stack{640};
+    double transfer_bandwidth_GBps_per_stack{512};
+};
+
 struct HBFConfig {
     double read_bw_GBps{524.288};
     double write_bw_GBps{27.96};
@@ -62,6 +78,7 @@ struct HBFConfig {
     HBFBackend backend{HBFBackend::Naive};
     HBFControllerConfig controller{};
     PrefetchEngineConfig prefetch_engine{};
+    FlashLabOnlineReadConfig flashlab_online_read{};
     std::string address_mapping_policy{"megapage_round_robin"};
     bool align_tensors_to_command_group{true};
     bool prefetch_hyperpage_order{false};
@@ -157,6 +174,27 @@ inline void validate_memory_system_config(const MemorySystemConfig& config,
         throw std::invalid_argument(
             "HBM physical channels require a zero-based segment matching stack "
             "capacity");
+    }
+    const auto& online = config.hbf.flashlab_online_read;
+    if (online.enabled &&
+        (config.hbf.backend != HBFBackend::FlashLab ||
+         config.hbf.controller.geometry != HBFGeometryProfile::GroupedPlanes ||
+         config.hbf.controller.planes_per_command_group != 1 ||
+         config.hbf.prefetch_engine.enabled || config.hbf.controller.enable_read_sram ||
+         (online.scheduler != "fifo" && online.scheduler != "ready_plane") ||
+         std::any_of(online.cache_tensor_suffixes.begin(), online.cache_tensor_suffixes.end(),
+                     [](const auto& suffix) { return suffix.empty(); }) ||
+         online.pending_pages_per_channel <= 0 ||
+         online.mshrs_per_stack <= 0 || config.hbf.controller.stacks > 32 ||
+         online.queue_bytes_per_stack == 0 ||
+         online.kv_cache_bytes_per_stack > online.fast_memory_bytes_per_stack ||
+         online.kv_cache_bytes_per_stack % (4096 * 16) ||
+         !valid_bandwidth(online.command_interval_ns) ||
+         !std::isfinite(online.fast_memory_latency_ns) ||
+         online.fast_memory_latency_ns < 0 ||
+         !valid_bandwidth(online.fast_memory_bandwidth_GBps_per_stack) ||
+         !valid_bandwidth(online.transfer_bandwidth_GBps_per_stack))) {
+        throw std::invalid_argument("invalid FlashLab online static read configuration");
     }
     if (config.hbf.controller.planes_per_address_group != 0 &&
         config.hbf.backend != HBFBackend::HBFine) {

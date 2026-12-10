@@ -244,6 +244,7 @@ class ExecutionIRProducer:
             writer.send(
                 "TensorDef", **{k: v for k, v in tensor.items() if k != "record"}
             )
+        contexts = self.options.get("hbf_read_contexts", {})
         for launch in self.plan.launches:
             writer.send(
                 "LaunchDef",
@@ -252,6 +253,8 @@ class ExecutionIRProducer:
                 sequence=launch.sequence,
                 tensor_bindings=[list(pair) for pair in launch.tensor_bindings],
                 read_aliases=list(launch.read_aliases),
+                **({"hbf_read_context": contexts[launch.launch_id]}
+                   if launch.launch_id in contexts else {}),
             )
         for prefetch in self.plan.prefetches:
             writer.send(

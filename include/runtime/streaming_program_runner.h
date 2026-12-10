@@ -27,6 +27,7 @@ private:
         std::uint64_t sequence{};
         std::vector<std::pair<int, int>> bindings;
         std::vector<std::string> read_aliases;
+        std::optional<std::array<std::uint64_t, 2>> hbf_read_context;
     };
     struct CommandDef {
         std::string kind;

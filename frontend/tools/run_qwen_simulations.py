@@ -302,6 +302,7 @@ def run_streaming_interface(
         "focus_expert": args.focus_expert,
         "launch_overhead_cycles": plan.launch_overhead_cycles,
         "measure_memory_operations": (producer_options or {}).get("measure_memory_operations", []),
+        "hbf_read_contexts": (producer_options or {}).get("hbf_read_contexts", {}),
         "max_frame": args.max_frame,
         "runner_sha256": sha(args.runner),
         "max_cycles": args.max_cycles,
@@ -481,12 +482,21 @@ def main():
     parser.add_argument("--max-cycles", type=int)
     parser.add_argument("--max-frame", type=int, default=1 << 20)
     parser.add_argument("--compile-only", action="store_true")
+    parser.add_argument("--hbf-read-contexts", type=Path,
+                        help="JSON object mapping launch IDs to [history epoch, layer invocation]")
     parser.add_argument("--measure-memory-operation", action="append", default=[],
                         help="Record TMA coordinates and cycles for this Flow operation name")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if not 0 < args.max_frame <= 0xFFFFFFFF:
         parser.error("--max-frame must be in [1, 4294967295]")
+    contexts = json.loads(args.hbf_read_contexts.read_text()) if args.hbf_read_contexts else {}
+    if not isinstance(contexts, dict) or any(
+        not isinstance(pair, list) or len(pair) != 2 or
+        any(type(v) is not int or not 0 <= v < 2**64 for v in pair)
+        for pair in contexts.values()
+    ):
+        parser.error("--hbf-read-contexts requires a mapping to pairs of uint64 values")
     params = json.loads(args.params.read_text()) if args.params else {}
     for assignment in args.param:
         name, separator, value = assignment.partition("=")
@@ -632,7 +642,8 @@ def main():
         placements,
         flashaccel=flashaccel_policy is not None,
         compile_metadata=compile_metadata,
-        producer_options={"measure_memory_operations": args.measure_memory_operation},
+        producer_options={"measure_memory_operations": args.measure_memory_operation,
+                          "hbf_read_contexts": contexts},
     )
 
 

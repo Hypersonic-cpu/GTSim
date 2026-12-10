@@ -36,6 +36,7 @@ struct LaunchDefWire {
     std::uint64_t sequence{};
     std::vector<std::array<int, 2>> tensor_bindings;
     std::vector<std::string> read_aliases;
+    std::optional<std::array<std::uint64_t, 2>> hbf_read_context;
 };
 struct CommandDefWire {
     std::string kind, target;
@@ -299,6 +300,7 @@ void StreamingProgramRunner::receive_program_manifest() {
             launch.stream_id = wire.stream_id;
             launch.sequence = wire.sequence;
             launch.read_aliases = wire.read_aliases;
+            launch.hbf_read_context = wire.hbf_read_context;
             for (const auto& binding : wire.tensor_bindings)
                 launch.bindings.emplace_back(binding[0], binding[1]);
             launches_.emplace(launch.id, launch);
@@ -460,6 +462,10 @@ void StreamingProgramRunner::synchronize_memory() {
 void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
     assert(simulator_ && !simulator_->dag);
     assert(launch.sequence == stream_state_.completed_launches);
+    if (launch.hbf_read_context) {
+        const auto [epoch, scope] = *launch.hbf_read_context;
+        memory_->set_hbf_read_context(epoch, scope);
+    }
     timing_.state_history.at(launch.id).push_back("QUEUED");
     transport_.send_json(make_typed_json(
         "RequestKernel", "{\"launch_id\":" + json_quote(launch.id) +

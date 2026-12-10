@@ -376,6 +376,8 @@ def main():
     source = args.out / ("one_block.progir" if args.layers == 1 else "indexshare_block.progir")
     source.write_text(program)
     (args.out/"params.json").write_text(json.dumps(params, separators=(",", ":"))+"\n")
+    contexts = {f"l{layer}_sparse_mla": [0, scope] for scope, layer in enumerate(layers)}
+    (args.out/"hbf_read_contexts.json").write_text(json.dumps(contexts, indent=2)+"\n")
     manifest = {
         "model": model["model"], "trace_sha256": sha256(args.trace),
         "moe_sha256": sha256(args.moe), "model_sha256": sha256(args.model),

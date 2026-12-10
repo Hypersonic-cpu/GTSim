@@ -58,9 +58,11 @@ std::unique_ptr<MemoryBackend> make_hbf_backend(const HBFConfig& config,
     if (config.backend == HBFBackend::EventLab)
         return make_sram_backend(make_eventlab_backend(config, frequency, base),
                                  config, base);
-    if (config.backend == HBFBackend::FlashLab)
-        return make_sram_backend(make_flashlab_backend(config, frequency, base),
-                                 config, base);
+    if (config.backend == HBFBackend::FlashLab) {
+        auto flashlab = make_flashlab_backend(config, frequency, base);
+        if (config.flashlab_online_read.enabled) return flashlab;
+        return make_sram_backend(std::move(flashlab), config, base);
+    }
     if (config.backend == HBFBackend::Naive)
         return std::make_unique<HBFModel>(config, frequency);
     if (config.backend == HBFBackend::HBFine)

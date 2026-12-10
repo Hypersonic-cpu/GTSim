@@ -1,5 +1,6 @@
 #include "memory/base.h"
 #include "memory/clock.h"
+#include <host/static_read_controller.hpp>
 #include <physical/simulation_session.hpp>
 #include <queue>
 #include <deque>
@@ -14,7 +15,12 @@ class FlashLab final : public MemoryBackend {
     f::SimulationSessionConfig native_config_;
     double origin_{};
     int capacity_;
+    FlashLabOnlineReadConfig online_config_;
+    std::uint64_t epoch_{}, scope_{};
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> cacheable_regions_;
+    std::unordered_map<std::uint64_t, MemRequest> online_requests_;
     std::unique_ptr<f::SimulationSession> session_;
+    std::unique_ptr<hbfsim::host::StaticReadController> online_;
     struct Completion {
         double ps;
         MemRequest r;
@@ -34,7 +40,7 @@ public:
     FlashLab(const HBFConfig& c, double frequency, std::uint64_t base)
         : clock_(frequency, 1),
           base_(base),
-          capacity_(c.queue_capacity) {
+          capacity_(c.queue_capacity), online_config_(c.flashlab_online_read) {
         f::SimulationSessionConfig cfg;
         cfg.enable_hbm = false;
         cfg.hbf.host.read_buffer_coalescing_enabled = true;
@@ -56,6 +62,8 @@ public:
         d.pages_per_block = c.controller.pages_per_block;
         d.t_read_page_ns = c.controller.sense_latency_us * 1000;
         d.t_program_page_ns = c.controller.program_latency_us * 1000;
+        if (c.controller.erase_latency_us > 0)
+            d.t_erase_block_ns = c.controller.erase_latency_us * 1000;
         if (c.controller.enable_read_sram) {
             d.logic_sram_bandwidth_GBps =
                 c.controller.read_sram_bandwidth_GBps_per_stack;
@@ -76,23 +84,67 @@ public:
             std::max<std::uint64_t>(1, preload_end_ / static_bytes_ +
                                            (preload_end_ % static_bytes_ != 0));
         session_ = std::make_unique<f::SimulationSession>(native_config_);
+        if (online_config_.enabled) {
+            const auto& d = native_config_.hbf.device;
+            online_ = std::make_unique<hbfsim::host::StaticReadController>(
+                *session_, hbfsim::host::StaticReadController::Config{
+                    .stacks = d.stacks,
+                    .dies = d.channels_per_stack,
+                    .planes_per_die = d.planes_per_die,
+                    .channels = 16,
+                    .channel_pending = static_cast<unsigned>(online_config_.pending_pages_per_channel),
+                    .mshrs_per_stack = static_cast<unsigned>(online_config_.mshrs_per_stack),
+                    .queue_bytes = online_config_.queue_bytes_per_stack,
+                    .total_cache_bytes = online_config_.fast_memory_bytes_per_stack,
+                    .kv_cache_bytes = online_config_.kv_cache_bytes_per_stack,
+                    .command_interval_ns = online_config_.command_interval_ns,
+                    .kv_latency_ns = online_config_.fast_memory_latency_ns,
+                    .kv_bandwidth_GBps = online_config_.fast_memory_bandwidth_GBps_per_stack,
+                    .transfer_bandwidth_GBps = online_config_.transfer_bandwidth_GBps_per_stack,
+                    .ready_plane = online_config_.scheduler == "ready_plane",
+                });
+            online_->context(epoch_, scope_);
+        }
     }
     bool try_submit(const MemRequest& r, int now) override {
         if (r.size_bytes <= 0 || r.global_addr < base_ ||
-            r.operation != MemoryOperation::Read)
+            r.operation != MemoryOperation::Read ||
+            (online_config_.enabled && r.read_path != MemoryReadPath::Host))
             throw std::invalid_argument(
                 "FlashLab static image requires valid reads");
-        if (pending_.size() + staged_.size() >=
+        if (pending_requests() >=
             static_cast<std::size_t>(capacity_)) {
             ++stats_.admission_retries;
             return false;
         }
         const double at = clock_.first_edge_at_or_after(now) / 1000.0;
-        staged_.push_back({r, at});
+        if (online_config_.enabled) {
+            initialize();
+            const bool cacheable = std::any_of(
+                cacheable_regions_.begin(), cacheable_regions_.end(),
+                [&](const auto& range) {
+                    return r.global_addr >= range.first && r.global_addr < range.second;
+                });
+            if (!online_->submit(r.request_id, r.global_addr - base_,
+                                 r.size_bytes, cacheable, at)) {
+                ++stats_.admission_retries;
+                return false;
+            }
+            online_requests_.emplace(r.request_id, r);
+        } else {
+            staged_.push_back({r, at});
+        }
         ++stats_.accepted_requests;
         return true;
     }
     std::vector<MemResponse> step(int now) override {
+        if (online_ && online_->pending()) {
+            const auto at = clock_.first_edge_at_or_after(now) / 1000.0;
+            for (const auto& response : online_->step(at)) {
+                auto request = online_requests_.extract(response.id);
+                pending_.push({response.finish_ns * 1000.0, request.mapped()});
+            }
+        }
         if (!staged_.empty()) {
             initialize();
             const double at = clock_.first_edge_at_or_after(now) / 1000.0;
@@ -147,10 +199,15 @@ public:
         return out;
     }
     std::size_t pending_requests() const override {
-        return pending_.size() + staged_.size();
+        return pending_.size() + staged_.size() + online_requests_.size();
     }
     bool supports_sram_paths() const override {
-        return true;
+        return !online_config_.enabled;
+    }
+    void read_context(std::uint64_t epoch, std::uint64_t scope) override {
+        epoch_ = epoch;
+        scope_ = scope;
+        if (online_) online_->context(epoch, scope);
     }
     MemoryLocation locate(std::uint64_t address) const override {
         if (address < base_ || address - base_ >= raw_bytes_)
@@ -169,6 +226,47 @@ public:
     }
     DeviceCounters device_counters() const override {
         DeviceCounters d;
+        if (online_config_.enabled) {
+            for (const auto* name : {"nand_senses", "sense_commands", "kv_cache_hits",
+                                     "kv_cache_misses", "merged_page_requests", "kv_admissions",
+                                     "kv_bypasses", "kv_evictions", "kv_rereferences",
+                                     "uncacheable_requests", "queue_rejections",
+                                     "sense_wait_ps", "array_busy_ps", "media_tail_ps",
+                                     "shared_transfer_ps"})
+                d.cumulative.emplace(name, 0);
+            for (const auto* name : {"channel_pending_high_water", "mshr_high_water"})
+                d.gauges.emplace(name, 0);
+            const auto& dev = native_config_.hbf.device;
+            d.unit_busy_ticks.resize(dev.stacks * dev.channels_per_stack * dev.planes_per_die);
+            if (!online_) return d;
+            for (unsigned i = 0; i < online_->stack_count(); ++i) {
+                const auto& s = online_->stats(i);
+                d.cumulative["nand_senses"] += s.senses;
+                d.cumulative["sense_commands"] += s.senses;
+                d.cumulative["kv_cache_hits"] += s.cache_hits;
+                d.cumulative["kv_cache_misses"] += s.cache_misses;
+                d.cumulative["merged_page_requests"] += s.merged;
+                d.cumulative["kv_admissions"] += s.admissions;
+                d.cumulative["kv_bypasses"] += s.bypasses;
+                d.cumulative["kv_evictions"] += s.evictions;
+                d.cumulative["kv_rereferences"] += s.rereferences;
+                d.cumulative["uncacheable_requests"] += s.noncacheable;
+                d.cumulative["queue_rejections"] += s.queue_rejected;
+                d.cumulative["sense_wait_ps"] += static_cast<std::uint64_t>(s.wait_ns * 1000);
+                d.cumulative["array_busy_ps"] += static_cast<std::uint64_t>(s.array_ns * 1000);
+                d.cumulative["media_tail_ps"] += static_cast<std::uint64_t>(s.media_tail_ns * 1000);
+                d.cumulative["shared_transfer_ps"] += static_cast<std::uint64_t>(s.transfer_ns * 1000);
+                auto& channel = d.gauges["channel_pending_high_water"];
+                channel = std::max(channel, s.channel_high_water);
+                auto& mshr = d.gauges["mshr_high_water"];
+                mshr = std::max(mshr, s.mshr_high_water);
+            }
+            const auto& busy = online_->plane_busy_ns();
+            std::transform(busy.begin(), busy.end(), d.unit_busy_ticks.begin(), [](double ns) {
+                return static_cast<std::uint64_t>(ns * 1000);
+            });
+            return d;
+        }
         if (!session_) {
             for (const auto* name :
                  {"nand_senses", "sense_commands", "setup_bytes", "setup_ps",
@@ -189,6 +287,16 @@ public:
             {"native_prefetch_fill_bytes", s->prefetch_fill_bytes},
             {"native_resident_read_bytes", s->resident_read_bytes}};
         return d;
+    }
+    void preload_tensor(const TensorMetadata& tensor, std::uint64_t bytes) override {
+        preload_region(tensor.global_base_address, bytes, tensor.read_only);
+        if (online_config_.enabled && std::any_of(
+                online_config_.cache_tensor_suffixes.begin(),
+                online_config_.cache_tensor_suffixes.end(),
+                [&](const auto& suffix) { return tensor.name.ends_with(suffix); })) {
+            cacheable_regions_.emplace_back(tensor.global_base_address,
+                                            tensor.global_base_address + bytes);
+        }
     }
     void preload_region(std::uint64_t address, std::uint64_t bytes,
                         bool readonly) override {
