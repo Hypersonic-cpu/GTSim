@@ -1,0 +1,39 @@
+flow.kernel @rotary_split_flow schedule<explicit> target<sm90> {
+  static.param %B : index
+  static.param %HEADS : index
+  static.param %PLAIN : index
+  static.param %ROTARY : index
+  static.param %CONTEXT : index
+  static.param %ROTARY_FIRST : index
+  static.param %POSITIONS : index_list
+  static.param %NUM_SMS : index
+  static.let %HEAD_ROWS = %B*%HEADS
+  static.let %PER_HEAD = %PLAIN+%ROTARY
+  static.let %PACKED_WIDTH = %HEADS*%PER_HEAD
+  static.let %ROW = floordiv(%cta,%HEADS)
+  static.let %BASE = (%cta mod %HEADS)*%PER_HEAD
+  static.let %PLAIN_AT = %BASE+%ROTARY_FIRST*%ROTARY
+  static.let %ROPE_AT = %BASE+(1-%ROTARY_FIRST)*%PLAIN
+  flow.tensor @X : tensor<BxPACKED_WIDTHxbf16, row_major>
+  flow.tensor @RopeTable : tensor<CONTEXTxROTARYxbf16, row_major>
+  flow.tensor @Plain : tensor<HEAD_ROWSxPLAINxbf16, row_major>
+  flow.tensor @Rotated : tensor<HEAD_ROWSxROTARYxbf16, row_major>
+  flow.schedule_config tile(1x64x1) stages(1) warps(4) consumer_warps(1) producer_warp(0) warpgroup(4) matrix_tile(64x64x16)
+  flow.loop @cta %cta = 0 to %HEAD_ROWS step 1
+  flow.loop @wave %wave = 0 to 1 step 1
+  flow.executor %producer role<producer> organization<independent>
+  flow.buffer %scratch slots(1) access<read_write> : bytes_per_slot<4096>
+  flow.pipeline @prepare %k = 0 to 1 step 1 depth(1) generation_counts_per_wave[1] {
+    %plain, !plain_ready = flow.load_async @plain @X[%ROW,%PLAIN_AT]<1xPLAIN> by %producer : tensor<1xPLAINxbf16>
+    %rope, !rope_ready = flow.load_async @rope @X[%ROW,%ROPE_AT]<1xROTARY> by %producer : tensor<1xROTARYxbf16>
+    %angles, !angles_ready = flow.load_async @angles @RopeTable[%POSITIONS[%ROW],0]<1xROTARY> by %producer : tensor<1xROTARYxbf16>
+    %products = flow.arithmetic @products implements<@products> reads[%rope,%angles] after[@rope.complete:data,@angles.complete:data] : tensor<1xROTARYxfp32> work<2xROTARY>
+    %rotate = flow.arithmetic @rotate implements<@rotate> reads[%products] after[@products.complete:data] : tensor<1xROTARYxfp32>
+  }
+  !plain_written = flow.store_async @plain_out reads[%plain] cast<bf16> to @Plain[%cta,0]<1xPLAIN> by %producer after[@plain.complete:data] scope<epilogue>
+  !rotated_written = flow.store_async @rotated_out reads[%rotate] cast<bf16> to @Rotated[%cta,0]<1xROTARY> by %producer after[@rotate.complete:data] scope<epilogue>
+}
+mapping.program @rotary_split_mapping flow<@rotary_split_flow> target<sm90> placement<round_robin> {
+  map.execute @producer capability<bulk_copy> -> @TMA
+  map.store @scratch -> @SMEM
+}

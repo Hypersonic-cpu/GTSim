@@ -1,6 +1,7 @@
 flow.kernel @sparse_mla_flow schedule<explicit> target<sm90> {
   static.param %QUERIES : index
   static.param %CONTEXT : index
+  static.param %STAGE_START : index
   static.param %HQ : index
   static.param %KV_RANK : index
   static.param %ROPE : index
@@ -25,11 +26,13 @@ flow.kernel @sparse_mla_flow schedule<explicit> target<sm90> {
   static.let %ROWS = floordiv(%HQ,4)
   static.let %QUANTIZED = %ENTRY_BYTES != 2*%QK
   static.let %UNPACK_WIDTH = %QK+(%ENTRY_BYTES>%QK)*(%KV_RANK-%ROPE)
+  static.let %IN_STAGE = %STAGE_START <= %ROW
   static.let %Q_BYTES = %HQ*%QK*2
   static.let %KV_STAGE_BYTES = %TILE*max(%ENTRY_BYTES,%QK*2)
   static.require <%TOPK divisible_by %S*%TILE, len(%IDS)==%QUERIES*%TOPK, %ENTRY_BYTES divisible_by 4, %HQ divisible_by 4, %TILE divisible_by 16>
   flow.tensor @Q : tensor<QROWSxQKxbf16, row_major>
   flow.tensor @KV : tensor<CONTEXTxENTRY_WORDSxint32, row_major>
+  flow.tensor @NewKV : tensor<QUERIESxENTRY_WORDSxint32, row_major>
   flow.tensor @Indices : tensor<QUERIESxTOPKxint32, row_major>
   flow.tensor @Partial : tensor<PART_ROWSxKV_RANKxfp32, row_major>
   flow.tensor @LSE : tensor<PART_ROWSx1xfp32, row_major>
@@ -52,6 +55,7 @@ flow.kernel @sparse_mla_flow schedule<explicit> target<sm90> {
   static.if <%QUANTIZED> {
     flow.dependency_rule @loaded_kv from[@unpack.complete] at[%wave=%wave, %k=%k] select<all>
   }
+  flow.dependency_rule @kv_tile from[@kv_row.complete,@new_row.complete] at[%wave=%wave,%k=%k] select<all>
   flow.dependency_rule @packed_rows from[@prob_cast.complete, @out_scaled.complete] at[%wave=%wave, %k=%k] select<all>
   flow.dependency_rule @output_rows from[@normalize.complete, @lse.complete] at[%wave=%wave] select<all>
   static.if <%k==0> {
@@ -78,9 +82,10 @@ flow.kernel @sparse_mla_flow schedule<explicit> target<sm90> {
   %out_init = flow.arithmetic @out_init implements<@out_init> reads[] : tensor<ROWSxKV_RANKxfp32> scope<prologue> iterate<%executor = 0 to 4> static.args<value=0>
   flow.pipeline @loop %k = 0 to %BLOCKS step 1 depth(%STAGES) generation_counts_per_wave[1] {
     %index, !index_ready = flow.load_async @index @Indices[%QUERY,%SLOT]<1xTILE> by %producer requires<bulk_copy_exact> after[@pv.complete:reuse_k] : tensor<1xTILExint32>
-    %kv_row, !kv_ready = flow.load_async @kv_row @KV[%ROW,0]<1xENTRY_WORDS> by %producer requires<bulk_copy_exact> after[@index.complete:data] : tensor<1xENTRY_WORDSxint32> iterate<%entry = 0 to %TILE>
-    %unpack = flow.arithmetic @unpack implements<@unpack> reads[%kv_row] after[@kv_row.complete:data] : tensor<TILExQKxbf16> work<TILExUNPACK_WIDTH> static.if<%QUANTIZED>
-    %qk = flow.matmul @qk implements<@qk> reads[%query, %kv_row] after[@query.complete:data, @kv_row.complete:data, @unpack.complete:loaded_kv, @qk.complete:qk_fragment] : tensor<HQxTILExfp32> scope<pipeline> iterate<%executor = 0 to 4> iterate<%fragment = 0 to ceildiv(%HQ,64)*ceildiv(%QK,16)*ceildiv(%TILE,64)> work<16x64>
+    %kv_row, !kv_ready = flow.load_async @kv_row @KV[%ROW,0]<1xENTRY_WORDS> by %producer requires<bulk_copy_exact> after[@index.complete:data] : tensor<1xENTRY_WORDSxint32> iterate<%entry = 0 to %TILE> static.if<%ROW<%STAGE_START>
+    %new_row, !new_ready = flow.load_async @new_row @NewKV[%ROW-%STAGE_START,0]<1xENTRY_WORDS> by %producer requires<bulk_copy_exact> after[@index.complete:data] : tensor<1xENTRY_WORDSxint32> iterate<%entry = 0 to %TILE> static.if<%IN_STAGE>
+    %unpack = flow.arithmetic @unpack implements<@unpack> reads[%kv_row,%new_row] after[@kv_row.complete:kv_tile,@new_row.complete:kv_tile] : tensor<TILExQKxbf16> work<TILExUNPACK_WIDTH> static.if<%QUANTIZED>
+    %qk = flow.matmul @qk implements<@qk> reads[%query,%kv_row,%new_row] after[@query.complete:data, @kv_row.complete:kv_tile,@new_row.complete:kv_tile, @unpack.complete:loaded_kv, @qk.complete:qk_fragment] : tensor<HQxTILExfp32> scope<pipeline> iterate<%executor = 0 to 4> iterate<%fragment = 0 to ceildiv(%HQ,64)*ceildiv(%QK,16)*ceildiv(%TILE,64)> work<16x64>
     %score = flow.arithmetic @score implements<@score> reads[%qk] after[@qk.complete:lane] : tensor<ROWSxTILExfp32> scope<pipeline> iterate<%executor = 0 to 4>
     %tile_max = flow.reduction @tile_max implements<@tile_max> reads[%score] after[@score.complete:lane] : tensor<ROWSx1xfp32> scope<pipeline> iterate<%executor = 0 to 4> work<ROWSxTILE>
     %max_new = flow.arithmetic @max_new implements<@max_new> reads[%tile_max] after[@tile_max.complete:lane, @max_init.complete:state_max_new, @max_new.complete:state_max_new] : tensor<ROWSx1xfp32> scope<pipeline> iterate<%executor = 0 to 4>
@@ -93,7 +98,7 @@ flow.kernel @sparse_mla_flow schedule<explicit> target<sm90> {
     %sum_scaled = flow.arithmetic @sum_scaled implements<@sum_scaled> reads[%alpha] after[@alpha.complete:lane, @sum_init.complete:state_sum_new, @sum_new.complete:state_sum_new] : tensor<ROWSx1xfp32> scope<pipeline> iterate<%executor = 0 to 4>
     %sum_new = flow.arithmetic @sum_new implements<@sum_new> reads[%sum_scaled, %prob_sum] after[@sum_scaled.complete:lane, @prob_sum.complete:lane] : tensor<ROWSx1xfp32> scope<pipeline> iterate<%executor = 0 to 4>
     %out_scaled = flow.arithmetic @out_scaled implements<@out_scaled> reads[%alpha] after[@alpha.complete:lane, @out_init.complete:state_pv, @pv.complete:state_pv] : tensor<ROWSxKV_RANKxfp32> scope<pipeline> iterate<%executor = 0 to 4>
-    %pv = flow.matmul @pv implements<@pv> reads[%prob_cast, %kv_row, %out_scaled] after[@prob_cast.complete:packed_rows, @kv_row.complete:data, @unpack.complete:loaded_kv, @out_scaled.complete:packed_rows, @pv.complete:pv_fragment] : tensor<HQxKV_RANKxfp32> scope<pipeline> iterate<%executor = 0 to 4> iterate<%fragment = 0 to ceildiv(%HQ,64)*ceildiv(%TILE,16)*ceildiv(%KV_RANK,64)> work<16x64>
+    %pv = flow.matmul @pv implements<@pv> reads[%prob_cast,%kv_row,%new_row,%out_scaled] after[@prob_cast.complete:packed_rows, @kv_row.complete:kv_tile,@new_row.complete:kv_tile, @unpack.complete:loaded_kv, @out_scaled.complete:packed_rows, @pv.complete:pv_fragment] : tensor<HQxKV_RANKxfp32> scope<pipeline> iterate<%executor = 0 to 4> iterate<%fragment = 0 to ceildiv(%HQ,64)*ceildiv(%TILE,16)*ceildiv(%KV_RANK,64)> work<16x64>
   }
   %normalize = flow.arithmetic @normalize implements<@normalize> reads[%pv, %sum_new] after[@pv.complete:last, @sum_new.complete:last] : tensor<ROWSxKV_RANKxfp32> scope<epilogue> iterate<%executor = 0 to 4>
   %log_sum = flow.special_function @log_sum implements<@log_sum> reads[%sum_new] after[@sum_new.complete:last] : tensor<ROWSx1xfp32> scope<epilogue> iterate<%executor = 0 to 4>

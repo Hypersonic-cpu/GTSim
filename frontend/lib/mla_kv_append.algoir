@@ -1,0 +1,15 @@
+algo.kernel @mla_kv_append(%Input: tensor<ROWSxWIDTHxbf16>)
+    -> (%Staged: tensor<ROWSxENTRY_WORDSxint32>) {
+  static.param %ROWS : index
+  static.param %WIDTH : index
+  static.param %ENTRY_BYTES : index
+  static.param %QUANT_CHANNELS : index
+  static.param %SCALE_GROUPS : index
+  static.param %NUM_SMS : index
+  algo.domain %row in [0, 1)
+  algo.compute @scales result<%scales> semantics<max absolute value in each 128-channel quantization group>
+  algo.op @scales category<reduction> cost<extremum> dtype<fp32> inputs[%row] output[%scales] reduction[]
+  algo.compute @encode result<%encode> semantics<pack the configured MLA or index-key format and inline group scales>
+  algo.op @encode category<arithmetic> cost<multiply> dtype<fp32> inputs[%row] output[%encode] reduction[]
+  algo.compute @contract_Staged result<%Staged> semantics<write one packed record for each new token>
+}

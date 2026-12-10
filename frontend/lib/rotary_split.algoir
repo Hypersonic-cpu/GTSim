@@ -1,0 +1,18 @@
+algo.kernel @rotary_split(%X: tensor<BxPACKED_WIDTHxbf16>, %RopeTable: tensor<CONTEXTxROTARYxbf16>)
+    -> (%Plain: tensor<HEAD_ROWSxPLAINxbf16>, %Rotated: tensor<HEAD_ROWSxROTARYxbf16>) {
+  static.param %B : index
+  static.param %HEADS : index
+  static.param %PLAIN : index
+  static.param %ROTARY : index
+  static.param %CONTEXT : index
+  static.param %ROTARY_FIRST : index
+  static.param %POSITIONS : index_list
+  static.param %NUM_SMS : index
+  algo.domain %row in [0, 1)
+  algo.compute @products result<%products> semantics<rope*cos + signed_interleaved_pairs(rope)*sin: two products per channel>
+  algo.op @products category<arithmetic> cost<multiply> dtype<fp32> inputs[%rope,%angles] output[%products] reduction[]
+  algo.compute @rotate result<%rotate> semantics<add the two rotation products for every channel>
+  algo.op @rotate category<arithmetic> cost<simple> dtype<fp32> inputs[%products] output[%rotate] reduction[]
+  algo.compute @contract_Plain result<%Plain> semantics<unpack the unrotated channels of each head>
+  algo.compute @contract_Rotated result<%Rotated> semantics<unpack and rotate the rotary channels using the table row at POSITIONS[query]>
+}

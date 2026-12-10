@@ -1,0 +1,35 @@
+algo.kernel @layernorm(%X: tensor<ROWSxWIDTHxbf16>, %Weight: tensor<1xWIDTHxbf16>, %Bias: tensor<1xWIDTHxbf16>)
+    -> (%Output: tensor<ROWSxWIDTHxbf16>) {
+  static.param %ROWS : index
+  static.param %WIDTH : index
+  static.param %NUM_SMS : index
+  static.param %EPS : fp32
+  algo.domain %row in [0, 1)
+  algo.compute @x_fp32 result<%x_fp32> semantics<cast_fp32(x)>
+  algo.op @x_fp32 category<convert> cost<none> dtype<fp32> inputs[%x] output[%x_fp32] reduction[]
+  algo.compute @sum_x result<%sum_x> semantics<sum_D(x_fp32)>
+  algo.op @sum_x category<reduction> cost<sum> dtype<fp32> inputs[%x_fp32] output[%sum_x] reduction[]
+  algo.compute @center result<%center> semantics<x_fp32 - sum_x/WIDTH>
+  algo.op @center category<arithmetic> cost<simple> dtype<fp32> inputs[%x_fp32,%sum_x] output[%center] reduction[]
+  algo.compute @square result<%square> semantics<center * center>
+  algo.op @square category<arithmetic> cost<multiply> dtype<fp32> inputs[%center] output[%square] reduction[]
+  algo.compute @sum_square result<%sum_square> semantics<sum_D(square)>
+  algo.op @sum_square category<reduction> cost<sum> dtype<fp32> inputs[%square] output[%sum_square] reduction[]
+  algo.compute @mean result<%mean> semantics<sum_square / WIDTH>
+  algo.op @mean category<arithmetic> cost<divide> dtype<fp32> inputs[%sum_square] output[%mean] reduction[]
+  algo.compute @mean_eps result<%mean_eps> semantics<mean + EPS>
+  algo.op @mean_eps category<arithmetic> cost<simple> dtype<fp32> inputs[%mean] output[%mean_eps] reduction[]
+  algo.compute @inv_rms result<%inv_rms> semantics<rsqrt(mean_eps)>
+  algo.op @inv_rms category<special_function> cost<root> dtype<fp32> inputs[%mean_eps] output[%inv_rms] reduction[]
+  algo.compute @normalized result<%normalized> semantics<center * inv_rms>
+  algo.op @normalized category<arithmetic> cost<multiply> dtype<fp32> inputs[%center,%inv_rms] output[%normalized] reduction[]
+  algo.compute @weight_fp32 result<%weight_fp32> semantics<cast_fp32(weight)>
+  algo.op @weight_fp32 category<convert> cost<none> dtype<fp32> inputs[%weight] output[%weight_fp32] reduction[]
+  algo.compute @scaled result<%scaled> semantics<normalized * Weight>
+  algo.op @scaled category<arithmetic> cost<multiply> dtype<fp32> inputs[%normalized, %weight_fp32] output[%scaled] reduction[]
+  algo.compute @add_bias result<%add_bias> semantics<scaled + cast_fp32(bias)>
+  algo.op @add_bias category<arithmetic> cost<simple> dtype<fp32> inputs[%scaled,%bias] output[%add_bias] reduction[]
+  algo.compute @cast result<%cast> semantics<cast_bf16(add_bias)>
+  algo.op @cast category<convert> cost<none> dtype<bf16> inputs[%add_bias] output[%cast] reduction[]
+  algo.compute @contract_Output result<%Output> semantics<layer_norm(X, Weight, Bias, EPS)>
+}

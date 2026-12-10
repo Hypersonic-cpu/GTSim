@@ -67,6 +67,16 @@ class SparseMlaTests(unittest.TestCase):
                     self.assertTrue(set(op.after_complete) & index_loads)
 
 
+    def test_current_window_reads_staged_rows(self):
+        selections = [*range(63), 127, *range(62), 127, 128]
+        parameters = {**attention_parameters(656, selections), "STAGE_START": 127}
+        _, instructions = expand("sparse_attention.progir", parameters)
+        ops = instructions["sparse_attention"]
+        old = [op.tile[0] for op in ops if op.tensor == "KV"]
+        new = [op.tile[0] for op in ops if op.tensor == "NewKV"]
+        self.assertEqual(old, [*range(63), *range(62)])
+        self.assertEqual(new, [0, 0, 1])
+
     def test_indexer_respects_causal_ranges_and_replay_order(self):
         selections = [*range(5, 133, 2), *range(7, 135, 2)]
         parameters = {

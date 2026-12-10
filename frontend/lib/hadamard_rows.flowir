@@ -1,0 +1,27 @@
+flow.kernel @hadamard_rows_flow schedule<explicit> target<sm90> {
+  static.param %ROWS : index
+  static.param %WIDTH : index
+  static.param %NUM_SMS : index
+  static.let %LEVELS = ilog2(%WIDTH)
+  flow.tensor @Input : tensor<ROWSxWIDTHxbf16, row_major>
+  flow.tensor @Output : tensor<ROWSxWIDTHxbf16, row_major>
+  flow.schedule_config tile(1x64x1) stages(1) warps(4) consumer_warps(1) producer_warp(0) warpgroup(4) matrix_tile(64x64x16)
+  flow.loop @cta %cta = 0 to %ROWS step 1
+  flow.loop @wave %wave = 0 to 1 step 1
+  flow.executor %producer role<producer> organization<independent>
+  flow.buffer %scratch slots(1) access<read_write> : bytes_per_slot<4096>
+  static.if <%k>0> {
+    flow.dependency_rule @prior from[@butterfly.complete] at[%wave=%wave,%k=%k-1] select<all>
+  }
+  flow.dependency_rule @last from[@butterfly.complete] at[%wave=%wave,%k=%LEVELS-1] select<all>
+  %row, !ready = flow.load_async @row @Input[%cta,0]<1xWIDTH> by %producer : tensor<1xWIDTHxbf16> scope<prologue>
+  flow.pipeline @transform %k = 0 to %LEVELS step 1 depth(1) generation_counts_per_wave[1] {
+    %butterfly = flow.arithmetic @butterfly implements<@butterfly> reads[%row] after[@row.complete:data,@butterfly.complete:prior] : tensor<1xWIDTHxfp32>
+  }
+  %normalize = flow.arithmetic @normalize implements<@normalize> reads[%butterfly] after[@butterfly.complete:last] : tensor<1xWIDTHxfp32> scope<epilogue>
+  !out = flow.store_async @out reads[%normalize] cast<bf16> to @Output[%cta,0]<1xWIDTH> by %producer after[@normalize.complete:data] scope<epilogue>
+}
+mapping.program @hadamard_rows_mapping flow<@hadamard_rows_flow> target<sm90> placement<round_robin> {
+  map.execute @producer capability<bulk_copy> -> @TMA
+  map.store @scratch -> @SMEM
+}

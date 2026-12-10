@@ -1,0 +1,25 @@
+flow.kernel @join_rows_flow schedule<explicit> target<sm90> {
+  static.param %ROWS : index
+  static.param %LEFT : index
+  static.param %RIGHT : index
+  static.param %NUM_SMS : index
+  static.let %WIDTH = %LEFT+%RIGHT
+  flow.tensor @Left : tensor<ROWSxLEFTxbf16, row_major>
+  flow.tensor @Right : tensor<ROWSxRIGHTxbf16, row_major>
+  flow.tensor @Output : tensor<ROWSxWIDTHxbf16, row_major>
+  flow.schedule_config tile(1x64x1) stages(1) warps(4) consumer_warps(1) producer_warp(0) warpgroup(4) matrix_tile(64x64x16)
+  flow.loop @cta %cta = 0 to %ROWS step 1
+  flow.loop @wave %wave = 0 to 1 step 1
+  flow.executor %producer role<producer> organization<independent>
+  flow.buffer %scratch slots(1) access<read_write> : bytes_per_slot<4096>
+  flow.pipeline @copy %k = 0 to 1 step 1 depth(1) generation_counts_per_wave[1] {
+    %left, !left_ready = flow.load_async @left @Left[%cta,0]<1xLEFT> by %producer : tensor<1xLEFTxbf16>
+    %right, !right_ready = flow.load_async @right @Right[%cta,0]<1xRIGHT> by %producer : tensor<1xRIGHTxbf16>
+  }
+  !left_out = flow.store_async @left_out reads[%left] cast<bf16> to @Output[%cta,0]<1xLEFT> by %producer after[@left.complete:data] scope<epilogue>
+  !right_out = flow.store_async @right_out reads[%right] cast<bf16> to @Output[%cta,%LEFT]<1xRIGHT> by %producer after[@right.complete:data] scope<epilogue>
+}
+mapping.program @join_rows_mapping flow<@join_rows_flow> target<sm90> placement<round_robin> {
+  map.execute @producer capability<bulk_copy> -> @TMA
+  map.store @scratch -> @SMEM
+}

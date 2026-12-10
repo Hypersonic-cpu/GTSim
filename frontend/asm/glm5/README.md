@@ -70,3 +70,40 @@ The reference schedule accounts for coarse histogram/scan traffic,
 overflow rescans, refinement work and the index write. Atomic contention
 and exact device instruction timing still require calibration. Exact
 selection IDs come from the independently audited offline Top-K.
+
+## Ordered GLM blocks
+
+Generate a single layer, layers 6–9, or layers 6–13 with
+`generate_glm5_program.py`. For multi-layer runs the same simulator session
+executes all launches. Each full indexer writes its own selection tensor,
+and later layers in that group consume it while reading their own KV.
+
+```sh
+python3 frontend/tools/generate_moe_trace.py --layers 6 7 8 9 10 11 12 13 \
+  --queries 256 --distribution uniform --seed 42 --output /tmp/glm-moe.npz
+PYTHONPATH=frontend/src python3 frontend/tools/generate_glm5_program.py \
+  /tmp/glm-128k.npz /tmp/glm-moe.npz --queries 2 --layers 4 \
+  --layout packed_fp8 --sms 132 --out /tmp/glm-four-layer
+PYTHONPATH=frontend/src python3 frontend/tools/audit_glm5_program.py \
+  /tmp/glm-four-layer /tmp/glm-128k.npz
+PYTHONPATH=frontend/src python3 frontend/tools/run_qwen_simulations.py \
+  --source /tmp/glm-four-layer/indexshare_block.progir \
+  --params /tmp/glm-four-layer/params.json --runner build/gtsim_program \
+  --architecture configs/v0.1.0/h100-sxm.yaml \
+  --memory configs/v0.1.0/memory_full_hbm-0F5M.yaml --out /tmp/glm-four-layer/run
+```
+
+The input window is a contiguous slice of one real prefill request. Main
+KV and index keys generated in that window occupy independent mutable HBM
+staging tensors for each relevant layer; the immutable history defaults to
+HBM and can be placed in HBF with `--history-tier HBF`. The causal bounds
+are carried into the indexer score and Top-K regions. The program manifest
+records positions, layouts, input hashes, and the MoE trace seed and
+distribution. Synthetic assignments determine the expert weight addresses
+of the timing replay.
+
+Layer weights are modeled in BF16. The audit reports total logical tensor
+capacity by tier, as well as logical and padded instruction FLOPs. The
+eight-layer program requires a larger abstract address space than a
+physical 80-GiB H100. The H100 execution profile provides timing parameters
+for that validation; it does not establish the capacity of a physical system.

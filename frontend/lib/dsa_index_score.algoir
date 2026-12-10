@@ -1,7 +1,8 @@
-algo.kernel @dsa_index_score(%IQ: tensor<IQ_ROWSxINDEX_DIMxbf16>, %Keys: tensor<CONTEXTxINDEX_WORDSxint32>, %Head_weights: tensor<QUERIESxINDEX_HEADSxbf16>)
+algo.kernel @dsa_index_score(%IQ: tensor<IQ_ROWSxINDEX_DIMxbf16>, %Keys: tensor<CONTEXTxINDEX_WORDSxint32>, %Head_weights: tensor<QUERIESxINDEX_HEADSxbf16>, %NewKeys: tensor<QUERIESxINDEX_WORDSxint32>)
     -> (%Scores: tensor<QUERIESxCONTEXTxfp32>) {
   static.param %QUERIES : index
   static.param %CONTEXT : index
+  static.param %STAGE_START : index
   static.param %INDEX_HEADS : index
   static.param %INDEX_DIM : index
   static.param %INDEX_BYTES : index
@@ -11,9 +12,9 @@ algo.kernel @dsa_index_score(%IQ: tensor<IQ_ROWSxINDEX_DIMxbf16>, %Keys: tensor<
   static.require <%INDEX_BYTES divisible_by 4, %INDEX_HEADS divisible_by 4, %SCORE_TILE divisible_by 64, len(%STARTS)==%QUERIES, len(%ENDS)==%QUERIES>
   algo.domain %row in [0, 1)
   algo.compute @unpack_keys result<%unpack_keys> semantics<convert each quantized index key and apply its group scale>
-  algo.op @unpack_keys category<arithmetic> cost<multiply> dtype<bf16> inputs[%index_keys] output[%unpack_keys] reduction[]
+  algo.op @unpack_keys category<arithmetic> cost<multiply> dtype<bf16> inputs[%index_keys,%new_keys] output[%unpack_keys] reduction[]
   algo.compute @dot result<%dot> semantics<sum_d(IQ[q,h,d]*Key[j,d])>
-  algo.op @dot category<matrix> cost<none> dtype<fp32> inputs[%index_q,%index_keys] output[%dot] reduction[]
+  algo.op @dot category<matrix> cost<none> dtype<fp32> inputs[%index_q,%index_keys,%new_keys] output[%dot] reduction[]
   algo.compute @relu result<%relu> semantics<max(0,dot)>
   algo.op @relu category<arithmetic> cost<simple> dtype<fp32> inputs[%dot] output[%relu] reduction[]
   algo.compute @weight result<%weight> semantics<relu*Head_weights[q,h]>

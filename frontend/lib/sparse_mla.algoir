@@ -1,7 +1,8 @@
-algo.kernel @sparse_mla(%Q: tensor<QROWSxQKxbf16>, %KV: tensor<CONTEXTxENTRY_WORDSxint32>, %Indices: tensor<QUERIESxTOPKxint32>)
+algo.kernel @sparse_mla(%Q: tensor<QROWSxQKxbf16>, %KV: tensor<CONTEXTxENTRY_WORDSxint32>, %Indices: tensor<QUERIESxTOPKxint32>, %NewKV: tensor<QUERIESxENTRY_WORDSxint32>)
     -> (%Partial: tensor<PART_ROWSxKV_RANKxfp32>, %LSE: tensor<PART_ROWSx1xfp32>) {
   static.param %QUERIES : index
   static.param %CONTEXT : index
+  static.param %STAGE_START : index
   static.param %HQ : index
   static.param %KV_RANK : index
   static.param %ROPE : index
@@ -21,9 +22,9 @@ algo.kernel @sparse_mla(%Q: tensor<QROWSxQKxbf16>, %KV: tensor<CONTEXTxENTRY_WOR
   algo.compute @out_init result<%out_init> semantics<zeros(HQ,KV_RANK)>
   algo.op @out_init category<arithmetic> cost<simple> dtype<fp32> inputs[] output[%out_init] reduction[]
   algo.compute @unpack result<%unpack> semantics<convert KV latent and RoPE to BF16 and apply packed per-group scales>
-  algo.op @unpack category<arithmetic> cost<multiply> dtype<bf16> inputs[%kv_row] output[%unpack] reduction[]
+  algo.op @unpack category<arithmetic> cost<multiply> dtype<bf16> inputs[%kv_row,%new_row] output[%unpack] reduction[]
   algo.compute @qk result<%qk> semantics<sum_D(Q * unpack(KV).transpose)>
-  algo.op @qk category<matrix> cost<none> dtype<fp32> inputs[%query, %kv_row] output[%qk] reduction[]
+  algo.op @qk category<matrix> cost<none> dtype<fp32> inputs[%query,%kv_row,%new_row] output[%qk] reduction[]
   algo.compute @score result<%score> semantics<qk / sqrt(QK_SCALE_DIM) on the selected columns>
   algo.op @score category<arithmetic> cost<multiply> dtype<fp32> inputs[%qk] output[%score] reduction[]
   algo.compute @tile_max result<%tile_max> semantics<max_KV(score)>
@@ -49,7 +50,7 @@ algo.kernel @sparse_mla(%Q: tensor<QROWSxQKxbf16>, %KV: tensor<CONTEXTxENTRY_WOR
   algo.compute @out_scaled result<%out_scaled> semantics<o_prev*alpha>
   algo.op @out_scaled category<arithmetic> cost<multiply> dtype<fp32> inputs[%alpha] output[%out_scaled] reduction[]
   algo.compute @pv result<%pv> semantics<out_scaled + sum_KV(prob_cast * latent(unpack(KV)))>
-  algo.op @pv category<matrix> cost<none> dtype<fp32> inputs[%prob_cast, %kv_row, %out_scaled] output[%pv] reduction[]
+  algo.op @pv category<matrix> cost<none> dtype<fp32> inputs[%prob_cast,%kv_row,%new_row,%out_scaled] output[%pv] reduction[]
   algo.compute @normalize result<%normalize> semantics<o_final/l_final>
   algo.op @normalize category<arithmetic> cost<divide> dtype<fp32> inputs[%pv, %sum_new] output[%normalize] reduction[]
   algo.compute @log_sum result<%log_sum> semantics<ln(ell_final)>
