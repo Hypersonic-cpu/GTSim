@@ -55,3 +55,18 @@ PYTHONPATH=frontend/src python3 -m compile.run_text \
   frontend/asm/glm5/sparse_attention.progir --lib frontend/lib \
   --params /tmp/glm-mla-params.json
 ```
+
+## Indexer scoring and Top-K
+
+`dsa_attention.progir` adds index-key reads, weighted ReLU scoring, and Top-K
+ahead of the same trace-driven MLA. Bind the workload with `--with-indexer`
+at a full indexer layer. This input starts at projected Q, index Q and
+index head weights.
+
+The compact archive records a per-row scan count and candidate refinement
+work estimated from the threshold score distribution for the
+[SGLang legacy radix selector](https://github.com/sgl-project/sglang/blob/main/python/sglang/kernels/aot/include/sgl_kernel/dsa/legacy_radix_topk.cuh).
+The reference schedule accounts for coarse histogram/scan traffic,
+overflow rescans, refinement work and the index write. Atomic contention
+and exact device instruction timing still require calibration. Exact
+selection IDs come from the independently audited offline Top-K.

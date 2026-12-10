@@ -1,0 +1,55 @@
+flow.kernel @dsa_index_score_flow schedule<explicit> target<sm90> {
+  static.param %QUERIES : index
+  static.param %CONTEXT : index
+  static.param %INDEX_HEADS : index
+  static.param %INDEX_DIM : index
+  static.param %INDEX_BYTES : index
+  static.param %SCORE_TILE : index
+  static.param %STARTS : index_list
+  static.param %ENDS : index_list
+  static.let %INDEX_WORDS = floordiv(%INDEX_BYTES,4)
+  static.let %IQ_ROWS = %QUERIES*%INDEX_HEADS
+  static.let %Q_BYTES = %INDEX_HEADS*%INDEX_DIM*2
+  static.let %SCRATCH = %Q_BYTES+2*%SCORE_TILE*%INDEX_DIM+4*%SCORE_TILE*%INDEX_HEADS
+  static.let %QUANTIZED = %INDEX_BYTES != 2*%INDEX_DIM
+  static.let %TILES = prefix(vceildiv(vsub(%ENDS,%STARTS),%SCORE_TILE))
+  static.let %CTAS = %TILES[%QUERIES]
+  static.let %QUERY = bisect_right(%TILES,%cta)-1
+  static.let %OFFSET = %STARTS[%QUERY]+(%cta-%TILES[%QUERY])*%SCORE_TILE
+  static.let %VALID = min(%SCORE_TILE,%ENDS[%QUERY]-%OFFSET)
+  static.let %LOCAL_HEADS = floordiv(%INDEX_HEADS,4)
+  flow.tensor @IQ : tensor<IQ_ROWSxINDEX_DIMxbf16, row_major>
+  flow.tensor @Keys : tensor<CONTEXTxINDEX_WORDSxint32, row_major>
+  flow.tensor @Head_weights : tensor<QUERIESxINDEX_HEADSxbf16, row_major>
+  flow.tensor @Scores : tensor<QUERIESxCONTEXTxfp32, row_major>
+  flow.schedule_config tile(%INDEX_HEADSx%SCORE_TILEx%INDEX_DIM) stages(1) warps(8) consumer_warps(4) producer_warp(4) warpgroup(4) matrix_tile(64x64x16)
+  flow.loop @cta %cta = 0 to %CTAS step 1
+  flow.loop @wave %wave = 0 to 1 step 1
+  flow.executor %producer role<producer> organization<independent>
+  flow.executor %matrix role<matrix> organization<cooperative>
+  flow.buffer %scratch slots(1) access<read_write> : bytes_per_slot<%SCRATCH>
+  flow.dependency_rule @same_warp from[@dot.complete, @relu.complete] at[%wave=%wave, %k=%k, %executor=%executor] select<all>
+  flow.dependency_rule @all_weights from[@weight.complete] at[%wave=%wave, %k=%k] select<all>
+  static.if <%QUANTIZED> {
+    flow.dependency_rule @unpacked from[@unpack_keys.complete] at[%wave=%wave, %k=%k] select<all>
+  }
+  static.if <%fragment>0> {
+    flow.dependency_rule @dot_acc from[@dot.complete] at[%wave=%wave, %k=%k, %executor=%executor, %fragment=%fragment-1] select<all>
+  }
+  flow.pipeline @tile %k = 0 to 1 step 1 depth(1) generation_counts_per_wave[1] {
+    %index_q, !q_ready = flow.load_async @index_q @IQ[%QUERY*%INDEX_HEADS,0]<INDEX_HEADSxINDEX_DIM> by %producer requires<bulk_copy_exact> : tensor<INDEX_HEADSxINDEX_DIMxbf16>
+    %index_keys, !keys_ready = flow.load_async @index_keys @Keys[%OFFSET,0]<VALIDxINDEX_WORDS> by %producer requires<bulk_copy_exact> : tensor<VALIDxINDEX_WORDSxint32>
+    %head_weights, !weights_ready = flow.load_async @head_weights @Head_weights[%QUERY,0]<1xINDEX_HEADS> by %producer requires<bulk_copy_exact> : tensor<1xINDEX_HEADSxbf16>
+    %unpack_keys = flow.arithmetic @unpack_keys implements<@unpack_keys> reads[%index_keys] after[@index_keys.complete:data] : tensor<VALIDxINDEX_DIMxbf16> work<VALIDxINDEX_DIM*2> static.if<%QUANTIZED>
+    %dot = flow.matmul @dot implements<@dot> reads[%index_q,%index_keys] after[@index_q.complete:data,@index_keys.complete:data,@unpack_keys.complete:unpacked,@dot.complete:dot_acc] : tensor<INDEX_HEADSxVALIDxfp32> iterate<%executor = 0 to 4> iterate<%fragment = 0 to ceildiv(%INDEX_HEADS,64)*ceildiv(%VALID,64)*ceildiv(%INDEX_DIM,16)> work<16x64>
+    %relu = flow.arithmetic @relu implements<@relu> reads[%dot] after[@dot.complete:same_warp] : tensor<LOCAL_HEADSxVALIDxfp32> iterate<%executor = 0 to 4>
+    %weight = flow.arithmetic @weight implements<@weight> reads[%relu,%head_weights] after[@relu.complete:same_warp,@head_weights.complete:data] : tensor<LOCAL_HEADSxVALIDxfp32> iterate<%executor = 0 to 4>
+    %sum_heads = flow.reduction @sum_heads implements<@sum_heads> reads[%weight] after[@weight.complete:all_weights] : tensor<1xVALIDxfp32> work<INDEX_HEADSxVALID>
+    !score_done = flow.store_async @score_out reads[%sum_heads] cast<fp32> to @Scores[%QUERY,%OFFSET]<1xVALID> by %producer requires<bulk_copy_exact> after[@sum_heads.complete:data]
+  }
+}
+mapping.program @dsa_index_score_mapping flow<@dsa_index_score_flow> target<sm90> placement<round_robin> {
+  map.execute @producer capability<bulk_copy> -> @TMA
+  map.execute @matrix capability<matrix.mma> -> @WGMMA
+  map.store @scratch -> @SMEM
+}

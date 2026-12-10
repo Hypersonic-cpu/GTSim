@@ -76,6 +76,8 @@ class SelectionTrace:
     indices: np.ndarray
     starts: np.ndarray
     ends: np.ndarray
+    radix_scans: np.ndarray | None = None
+    radix_refinement: np.ndarray | None = None
 
     def selection(self, model, layer, first_row=0, count=None):
         """Return a query window and array slice suitable for IR static binding."""
@@ -91,10 +93,13 @@ class SelectionTrace:
         return int(match[0]), rows
 
     def save(self, path):
+        radix = {} if self.radix_scans is None else {
+            "radix_scans": self.radix_scans, "radix_refinement": self.radix_refinement,
+        }
         np.savez_compressed(
             path, metadata=json.dumps(self.metadata, sort_keys=True), source_layers=self.layers,
             query_positions=self.positions, sparse_indices=self.indices,
-            row_starts=self.starts, valid_lengths=self.ends,
+            row_starts=self.starts, valid_lengths=self.ends, **radix,
         )
 
 
@@ -126,6 +131,15 @@ def validate(trace, model):
         or np.any(trace.starts < 0) or np.any(trace.ends > meta["context_length"])
         or np.any(trace.ends - trace.starts < meta["index_topk"])):
         raise ValueError("Invalid causal token ranges or query sequence")
+    if (trace.radix_scans is None) != (trace.radix_refinement is None):
+        raise ValueError("Radix provenance requires both arrays")
+    if trace.radix_scans is not None and (
+        any(a.dtype != np.int32 or a.shape != expected
+            for a in (trace.radix_scans, trace.radix_refinement))
+        or np.any((trace.radix_scans != 2) & (trace.radix_scans != 6))
+        or np.any(trace.radix_refinement < 0)
+    ):
+        raise ValueError("Invalid legacy radix timing footprint")
     if (np.any(np.diff(trace.indices, axis=-1) <= 0)
         or np.any(trace.indices[..., 0] < trace.starts)
         or np.any(trace.indices[..., -1] >= trace.ends)):
@@ -137,7 +151,7 @@ def load_trace(path, model):
         trace = SelectionTrace(
             json.loads(data["metadata"].item()), data["source_layers"],
             data["query_positions"], data["sparse_indices"], data["row_starts"],
-            data["valid_lengths"],
+            data["valid_lengths"], data.get("radix_scans"), data.get("radix_refinement"),
         )
     validate(trace, model)
     return trace

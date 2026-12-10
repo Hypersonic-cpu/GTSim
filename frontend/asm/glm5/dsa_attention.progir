@@ -1,0 +1,61 @@
+prog.program @glm5_dsa_attention {
+  static.param %QUERIES : index
+  static.param %CONTEXT : index
+  static.param %HQ : index
+  static.param %KV_RANK : index
+  static.param %ROPE : index
+  static.param %QK_SCALE_DIM : index
+  static.param %ENTRY_BYTES : index
+  static.param %TOPK : index
+  static.param %IDS : index_list
+  static.param %S : index
+  static.param %TILE : index
+  static.param %STAGES : index
+  static.param %NUM_SMS : index
+  static.param %INDEX_HEADS : index
+  static.param %INDEX_DIM : index
+  static.param %INDEX_BYTES : index
+  static.param %SCORE_TILE : index
+  static.param %SCAN_TILE : index
+  static.param %STARTS : index_list
+  static.param %ENDS : index_list
+  static.param %SCANS : index_list
+  static.param %REFINE : index_list
+  static.let %INDEX_WORDS = floordiv(%INDEX_BYTES,4)
+  static.let %IQ_ROWS = %QUERIES*%INDEX_HEADS
+  static.let %TARGET = 'sm90'
+  static.let %QK = %KV_RANK+%ROPE
+  static.let %ENTRY_WORDS = floordiv(%ENTRY_BYTES,4)
+  static.let %QROWS = %QUERIES*%HQ
+  static.let %PART_ROWS = %QROWS*%S
+  prog.tensor @Q : tensor<QROWSxQKxbf16> storage<HBM> external readonly
+  prog.tensor @KV : tensor<CONTEXTxENTRY_WORDSxint32> storage<HBM> external readonly
+  prog.tensor @IQ : tensor<IQ_ROWSxINDEX_DIMxbf16> storage<HBM> external readonly
+  prog.tensor @Keys : tensor<CONTEXTxINDEX_WORDSxint32> storage<HBM> external readonly
+  prog.tensor @Head_weights : tensor<QUERIESxINDEX_HEADSxbf16> storage<HBM> external readonly
+  prog.tensor @Scores : tensor<QUERIESxCONTEXTxfp32> storage<HBM>
+  prog.tensor @Indices : tensor<QUERIESxTOPKxint32> storage<HBM>
+  prog.tensor @Partial : tensor<PART_ROWSxKV_RANKxfp32> storage<HBM>
+  prog.tensor @LSE : tensor<PART_ROWSx1xfp32> storage<HBM>
+  prog.tensor @O : tensor<QUERIESxOUTPUT_WIDTHxbf16> storage<HBM>
+  static.let %OUTPUT_WIDTH = %HQ*%KV_RANK
+  prog.stream @compute ordered {
+    %Scores, !score_done = prog.launch @index_score
+        callee<@dsa_index_score> implementation<@dsa_index_score_flow>
+        inputs[@IQ, @Keys, @Head_weights] outputs[@Scores]
+        attrs{QUERIES=%QUERIES, CONTEXT=%CONTEXT, INDEX_HEADS=%INDEX_HEADS, INDEX_DIM=%INDEX_DIM, INDEX_BYTES=%INDEX_BYTES, SCORE_TILE=%SCORE_TILE, STARTS=%STARTS, ENDS=%ENDS}
+    %Indices, !topk_done = prog.launch @index_topk
+        callee<@dsa_topk> implementation<@dsa_topk_flow>
+        inputs[@Scores] outputs[@Indices]
+        attrs{QUERIES=%QUERIES, CONTEXT=%CONTEXT, TOPK=%TOPK, STARTS=%STARTS, ENDS=%ENDS, SCANS=%SCANS, REFINE=%REFINE, SCAN_TILE=%SCAN_TILE}
+    %Partial, %LSE, !sparse_attention_done = prog.launch @sparse_attention
+        callee<@sparse_mla> implementation<@sparse_mla_flow>
+        inputs[@Q, @KV, @Indices] outputs[@Partial, @LSE]
+        attrs{QUERIES=%QUERIES, CONTEXT=%CONTEXT, HQ=%HQ, KV_RANK=%KV_RANK, ROPE=%ROPE, QK_SCALE_DIM=%QK_SCALE_DIM, ENTRY_BYTES=%ENTRY_BYTES, TOPK=%TOPK, IDS=%IDS, S=%S, TILE=%TILE, STAGES=%STAGES}
+    %O, !combine_done = prog.launch @combine
+        callee<@fa3_gqa_combine> implementation<@fa3_gqa_combine_flow>
+        inputs[@Partial, @LSE] outputs[@O]
+        attrs{B=%QUERIES, HQ=%HQ, D=%KV_RANK, S=%S, NUM_SMS=%NUM_SMS}
+  }
+  prog.return @O after[!combine_done]
+}

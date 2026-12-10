@@ -36,6 +36,32 @@ def load_record(dataset, request, context, layer, topk):
     return scores, starts, ends, positions, metadata
 
 
+def radix_footprint(scores, starts, ends, indices):
+    """Estimate SGLang legacy radix passes from the trace's threshold distribution."""
+    scans = np.full(len(starts), 2, dtype=np.int32)
+    refinement = np.zeros(len(starts), dtype=np.int32)
+    for row, (start, end) in enumerate(zip(starts, ends, strict=True)):
+        valid = scores[row, start:end]
+        cutoff = scores[row, indices[row]].min()
+        with np.errstate(over="ignore"):
+            bits = valid.astype(np.float16).view(np.uint16)
+            cutoff_bits = np.asarray(cutoff, dtype=np.float16).view(np.uint16)
+        order = np.where(bits & 0x8000, ~bits, bits | 0x8000) >> 8
+        cutoff_bin = int((~cutoff_bits if cutoff_bits & 0x8000 else cutoff_bits | 0x8000) >> 8)
+        if np.count_nonzero(order >= cutoff_bin) == indices.shape[1]:
+            continue
+        candidates = valid[order == cutoff_bin]
+        if len(candidates) >= 4096:
+            scans[row] = 6
+            continue
+        words = candidates.view(np.uint32)
+        threshold = np.asarray(cutoff, dtype=np.float32).view(np.uint32)
+        # The candidate prefix stays on the same side of zero as the cutoff.
+        for shift in (32, 24, 16, 8):
+            refinement[row] += np.count_nonzero((words >> shift) == (threshold >> shift)) if shift < 32 else len(words)
+    return scans, refinement
+
+
 def prepare(dataset, context, layers, model, revision):
     progress = json.loads((dataset / "manifest/progress.json").read_text())
     request = progress["trace_id"]
@@ -44,6 +70,7 @@ def prepare(dataset, context, layers, model, revision):
                  for layer in record["layers"]}
     topk = model["index_topk"]
     indices, lower, upper, records = [], [], [], {}
+    scans, refinement = [], []
     positions = None
     for layer in layers:
         if layer not in available or layer != source_layer(model, layer):
@@ -54,7 +81,11 @@ def prepare(dataset, context, layers, model, revision):
         if positions is not None and not np.array_equal(positions, query_positions):
             raise ValueError(f"Query positions are not aligned at layer {layer}")
         positions = query_positions
-        indices.append(select_rows(scores, starts, ends, topk))
+        selected = select_rows(scores, starts, ends, topk)
+        indices.append(selected)
+        scan_count, refine_count = radix_footprint(scores, starts, ends, selected)
+        scans.append(scan_count)
+        refinement.append(refine_count)
         lower.append(starts)
         upper.append(ends)
         records[str(layer)] = {key: metadata[key] for key in (
@@ -71,9 +102,11 @@ def prepare(dataset, context, layers, model, revision):
         "token_id_space": "request_absolute_zero_based", "index_topk": topk,
         "dataset": DATASET, "dataset_revision": revision, "source_records": records,
         "model_config_source": model["config_source"],
+        "radix_model": "sglang_legacy_fp16_high_byte_4096_stash",
     }
     trace = SelectionTrace(metadata, np.array(layers, dtype=np.int32), positions,
-                           np.stack(indices), np.stack(lower), np.stack(upper))
+                           np.stack(indices), np.stack(lower), np.stack(upper),
+                           np.stack(scans), np.stack(refinement))
     validate(trace, model)
     return trace
 

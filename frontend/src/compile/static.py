@@ -61,6 +61,7 @@ _FUNCTIONS = {
     "counts": lambda xs, keys: tuple(xs.count(key) for key in keys),
     "prefix": lambda xs: (0, *accumulate(xs)),
     "vceildiv": lambda xs, n: tuple((v + n - 1) // n for v in xs),
+    "vsub": lambda xs, ys: tuple(x - y for x, y in zip(xs, ys, strict=True)),
     "scale": lambda xs, n: tuple(v * n for v in xs),
     "bisect_right": bisect_right,
     "index_of": lambda xs, v: xs.index(v),

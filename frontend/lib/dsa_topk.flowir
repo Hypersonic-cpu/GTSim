@@ -1,0 +1,43 @@
+flow.kernel @dsa_topk_flow schedule<explicit> target<sm90> {
+  static.param %QUERIES : index
+  static.param %CONTEXT : index
+  static.param %TOPK : index
+  static.param %STARTS : index_list
+  static.param %ENDS : index_list
+  static.param %SCANS : index_list
+  static.param %REFINE : index_list
+  static.param %SCAN_TILE : index
+  static.let %LENGTH = %ENDS[%cta]-%STARTS[%cta]
+  static.let %TILES = ceildiv(%LENGTH,%SCAN_TILE)
+  static.let %ITERATIONS = %SCANS[%cta]*%TILES
+  static.let %LOCAL = %k mod %TILES
+  static.let %OFFSET = %STARTS[%cta]+%LOCAL*%SCAN_TILE
+  static.let %VALID = min(%SCAN_TILE,%ENDS[%cta]-%OFFSET)
+  static.let %REFINE_WORK = %REFINE[%cta]+%TOPK
+  static.let %SCRATCH = 2*4096*4+2*257*4+%SCAN_TILE*4
+  flow.tensor @Scores : tensor<QUERIESxCONTEXTxfp32, row_major>
+  flow.tensor @Indices : tensor<QUERIESxTOPKxint32, row_major>
+  flow.schedule_config tile(1x%SCAN_TILEx1) stages(1) warps(16) consumer_warps(1) producer_warp(0) warpgroup(4) matrix_tile(64x64x16)
+  flow.loop @cta %cta = 0 to %QUERIES step 1
+  flow.loop @wave %wave = 0 to 1 step 1
+  flow.executor %producer role<producer> organization<independent>
+  flow.buffer %scratch slots(1) access<read_write> : bytes_per_slot<%SCRATCH>
+  static.if <%k>0> {
+    flow.dependency_rule @prior_tile from[@scan_tile.complete] at[%wave=%wave,%k=%k-1] select<all>
+  }
+  static.if <%k>0 and %LOCAL==0> {
+    flow.dependency_rule @prior_pass from[@threshold.complete] at[%wave=%wave,%k=%k-1] select<all>
+  }
+  flow.dependency_rule @final_threshold from[@threshold.complete] at[%wave=%wave,%k=%ITERATIONS-1] select<all>
+  flow.pipeline @radix %k = 0 to %ITERATIONS step 1 depth(1) generation_counts_per_wave[1] {
+    %score_tile, !score_ready = flow.load_async @score_tile @Scores[%cta,%OFFSET]<1xVALID> by %producer requires<bulk_copy_exact> after[@scan_tile.complete:prior_tile,@threshold.complete:prior_pass] : tensor<1xVALIDxfp32>
+    %scan_tile = flow.arithmetic @scan_tile implements<@scan_tile> reads[%score_tile] after[@score_tile.complete:data] : tensor<1xVALIDxint32> work<1xVALID*3>
+    %threshold = flow.reduction @threshold implements<@threshold> reads[%scan_tile] after[@scan_tile.complete:data] : tensor<1x1xint32> work<8x256> static.if<%LOCAL==%TILES-1>
+  }
+  %refine = flow.arithmetic @refine implements<@refine> reads[%threshold] after[@threshold.complete:final_threshold] : tensor<1xTOPKxint32> work<1xREFINE_WORK> scope<epilogue>
+  !topk_done = flow.store_async @topk_out reads[%refine] cast<int32> to @Indices[%cta,0]<1xTOPK> by %producer requires<bulk_copy_exact> after[@refine.complete:data] scope<epilogue>
+}
+mapping.program @dsa_topk_mapping flow<@dsa_topk_flow> target<sm90> placement<round_robin> {
+  map.execute @producer capability<bulk_copy> -> @TMA
+  map.store @scratch -> @SMEM
+}

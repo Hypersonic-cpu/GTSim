@@ -1,0 +1,19 @@
+algo.kernel @dsa_topk(%Scores: tensor<QUERIESxCONTEXTxfp32>)
+    -> (%Indices: tensor<QUERIESxTOPKxint32>) {
+  static.param %QUERIES : index
+  static.param %CONTEXT : index
+  static.param %TOPK : index
+  static.param %STARTS : index_list
+  static.param %ENDS : index_list
+  static.param %SCANS : index_list
+  static.param %REFINE : index_list
+  static.param %SCAN_TILE : index
+  algo.domain %row in [0, 1)
+  algo.compute @scan_tile result<%scan_tile> semantics<read scores, encode radix digit and update the local histogram or compact qualifying candidates>
+  algo.op @scan_tile category<arithmetic> cost<simple> dtype<int32> inputs[%score_tile] output[%scan_tile] reduction[]
+  algo.compute @threshold result<%threshold> semantics<scan 256 histogram bins and locate the radix cutoff>
+  algo.op @threshold category<reduction> cost<sum> dtype<int32> inputs[%scan_tile] output[%threshold] reduction[]
+  algo.compute @refine result<%refine> semantics<refine tied candidates by subsequent FP32 key bytes and emit the top-k indices>
+  algo.op @refine category<arithmetic> cost<simple> dtype<int32> inputs[%threshold] output[%refine] reduction[]
+  algo.compute @contract_Indices result<%Indices> semantics<exact TopK within [STARTS[row], ENDS[row]); replay IDs come from the trace>
+}
