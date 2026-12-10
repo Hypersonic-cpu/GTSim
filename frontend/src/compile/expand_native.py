@@ -37,7 +37,21 @@ class NativeExpander:
             if "executor" not in fields
         }
         self.index = {}
+        self.rule_index = {}
+        for rule in region.dependency_rules:
+            for source in rule.sources:
+                self.rule_index.setdefault((rule.id, source), []).append(rule)
+        self.outer_variables = tuple(loop.variable for loop in region.domain.loops)
+        self.pipeline_variable = region.domain.pipeline.loop.variable
         self.patterns = {op.id: op for op in region.ops}
+        self.executor_producers = {
+            pattern.id for pattern in region.ops
+            if pattern.steps and any(loop.variable == "executor"
+                                     for loop in pattern.steps[0].loops)
+        }
+        self.ops_by_scope = {
+            scope: tuple(op for op in region.ops if op.scope == scope) for scope in A.Scope
+        }
         self.warp_bases = {}
         self.next_warp = 0
         for pattern in region.ops:
@@ -51,7 +65,6 @@ class NativeExpander:
                     )
 
     def resolver_at(self, values, cta, pattern):
-        executor = values.get("executor")
         wave = self.region.domain.loops[1].variable
 
         def has_previous_fragment(warp):
@@ -65,11 +78,7 @@ class NativeExpander:
         )
 
     def producers(self, dependency, values, cta, pattern, resolver):
-        rules = [
-            r
-            for r in self.region.dependency_rules
-            if r.id == dependency.label and dependency.source in r.sources
-        ]
+        rules = self.rule_index.get((dependency.label, dependency.source), ())
         matches = []
         if rules:
             for rule in rules:
@@ -94,23 +103,14 @@ class NativeExpander:
                         candidates = list(latest.values())
                 matches.extend(n for e in candidates for n in e.nodes)
         else:
-            bindings = {
-                loop.variable: values[loop.variable]
-                for loop in self.region.domain.loops
-            }
+            bindings = {name: values[name] for name in self.outer_variables}
             if (
                 pattern.scope
                 == self.patterns[dependency.source].scope
                 == A.Scope.PIPELINE
             ):
-                variable = self.region.domain.pipeline.loop.variable
-                bindings[variable] = values[variable]
-            producer = self.patterns[dependency.source]
-            if (
-                "executor" in values
-                and producer.steps
-                and any(loop.variable == "executor" for loop in producer.steps[0].loops)
-            ):
+                bindings[self.pipeline_variable] = values[self.pipeline_variable]
+            if "executor" in values and dependency.source in self.executor_producers:
                 bindings["executor"] = values["executor"]
             candidates = self.lookup(dependency.source, bindings, cta)
             if not candidates:
@@ -165,14 +165,10 @@ class NativeExpander:
                 issue, complete = self.dependencies(
                     step.dependencies, point, cta, pattern
                 )
-                outer = {
-                    loop.variable: point[loop.variable]
-                    for loop in self.region.domain.loops
-                }
-                if pattern.scope == A.Scope.PIPELINE:
-                    variable = self.region.domain.pipeline.loop.variable
-                    outer[variable] = point[variable]
                 for previous in step.input_steps:
+                    outer = {name: point[name] for name in self.outer_variables}
+                    if pattern.scope == A.Scope.PIPELINE:
+                        outer[self.pipeline_variable] = point[self.pipeline_variable]
                     events = self.lookup(pattern.id, outer, cta, previous)
                     if not events:
                         raise ValueError(
@@ -227,7 +223,7 @@ class NativeExpander:
                     tuple(
                         (v.id, resolver.value(v.expression)) for v in step.static_args
                     ),
-                    point.get(self.region.domain.pipeline.loop.variable),
+                    point.get(self.pipeline_variable),
                 )
                 if self.emit_instruction_callback is not None:
                     self.emit_instruction_callback(instruction)
@@ -267,18 +263,15 @@ class NativeExpander:
             cta = cta_ids[local_cta]
             outer_scope = resolver.materialize_constants()
             self.scope_resolver = outer_scope
-            for pattern in self.region.ops:
-                if pattern.scope == A.Scope.PROLOGUE:
-                    self.pattern(pattern, point, cta)
+            for pattern in self.ops_by_scope[A.Scope.PROLOGUE]:
+                self.pattern(pattern, point, cta)
             for iteration in iterations((pipeline,), outer_scope, point):
                 self.scope_resolver = outer_scope.at(iteration).materialize_constants()
-                for pattern in self.region.ops:
-                    if pattern.scope == A.Scope.PIPELINE:
-                        self.pattern(pattern, iteration, cta)
+                for pattern in self.ops_by_scope[A.Scope.PIPELINE]:
+                    self.pattern(pattern, iteration, cta)
             self.scope_resolver = outer_scope
-            for pattern in self.region.ops:
-                if pattern.scope == A.Scope.EPILOGUE:
-                    self.pattern(pattern, point, cta)
+            for pattern in self.ops_by_scope[A.Scope.EPILOGUE]:
+                self.pattern(pattern, point, cta)
 
     def expand_to(self, emit_cta, emit_instruction):
         """Expand one region while emitting each record immediately."""
