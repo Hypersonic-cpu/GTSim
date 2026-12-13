@@ -227,7 +227,7 @@ public:
     DeviceCounters device_counters() const override {
         DeviceCounters d;
         if (online_config_.enabled) {
-            for (const auto* name : {"nand_senses", "sense_commands", "kv_cache_hits",
+            for (const auto* name : {"nand_senses", "sense_commands", "sensed_bytes", "kv_cache_hits",
                                      "kv_cache_misses", "merged_page_requests", "kv_admissions",
                                      "kv_bypasses", "kv_evictions", "kv_rereferences",
                                      "uncacheable_requests", "queue_rejections",
@@ -242,6 +242,7 @@ public:
             for (unsigned i = 0; i < online_->stack_count(); ++i) {
                 const auto& s = online_->stats(i);
                 d.cumulative["nand_senses"] += s.senses;
+                d.cumulative["sensed_bytes"] += s.senses * dev.page_size_bytes;
                 d.cumulative["sense_commands"] += s.senses;
                 d.cumulative["kv_cache_hits"] += s.cache_hits;
                 d.cumulative["kv_cache_misses"] += s.cache_misses;
@@ -269,7 +270,7 @@ public:
         }
         if (!session_) {
             for (const auto* name :
-                 {"nand_senses", "sense_commands", "setup_bytes", "setup_ps",
+                 {"nand_senses", "sense_commands", "sensed_bytes", "setup_bytes", "setup_ps",
                   "native_prefetch_fill_bytes", "native_resident_read_bytes"})
                 d.cumulative.emplace(name, 0);
             return d;
@@ -282,6 +283,9 @@ public:
             {"sense_commands", native_config_.hbf.device.grouped_geometry
                                    ? s->group_sense_commands
                                    : s->page_reads},
+            {"sensed_bytes", (native_config_.hbf.device.grouped_geometry
+                                   ? s->group_sensed_pages
+                                   : s->page_reads) * native_config_.hbf.device.page_size_bytes},
             {"setup_bytes", 0},
             {"setup_ps", 0},
             {"native_prefetch_fill_bytes", s->prefetch_fill_bytes},

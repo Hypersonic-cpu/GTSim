@@ -60,6 +60,7 @@ struct KernelTiming {
     std::vector<PrefetchWindowTiming> prefetch_windows;
     std::vector<PrefetchRegionTiming> prefetch_regions;
     std::map<std::string, TierTiming> memory;
+    std::map<std::string, std::uint64_t> link_bytes;
     std::size_t background_at_launch{}, background_at_completion{};
     std::uint64_t background_compute_cycles{};
 };
@@ -75,6 +76,9 @@ struct ProgramTiming {
     std::map<std::string, int> events;
     std::map<std::string, std::vector<std::string>> state_history;
     std::map<std::string, std::uint64_t> traffic_bytes;
+    std::map<std::string, std::uint64_t> link_bytes;
+    std::map<std::string, std::uint64_t> logical_allocated_bytes;
+    std::map<std::string, std::uint64_t> reserved_bytes;
     std::map<std::string, std::vector<MemoryBandwidthSample>> memory_bandwidth;
     std::map<std::string, std::map<std::string, std::uint64_t>>
         tensor_addresses;

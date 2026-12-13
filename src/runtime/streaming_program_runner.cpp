@@ -13,6 +13,20 @@
 
 namespace GTSim::ExecutionIR {
 
+static std::map<std::string, std::uint64_t>
+link_bytes(const MemorySystem& memory, int cycle) {
+    const auto stats = memory.statistics(cycle);
+    std::map<std::string, std::uint64_t> bytes;
+    const auto add = [&](const std::string& name, const D2DLinkStatistics& link) {
+        bytes.emplace(name + "_forward", link.forward_bytes);
+        bytes.emplace(name + "_reverse", link.reverse_bytes);
+    };
+    if (stats.has_gpu_to_hbm) add("gpu_to_hbm", stats.gpu_to_hbm);
+    if (stats.has_gpu_to_hbf) add("gpu_to_hbf", stats.gpu_to_hbf);
+    if (stats.has_hbm_to_hbf) add("hbm_to_hbf", stats.hbm_to_hbf);
+    return bytes;
+}
+
 struct ProgramBeginWire {
     int protocol_version{};
     std::string stream_id;
@@ -286,6 +300,7 @@ void StreamingProgramRunner::receive_program_manifest() {
                                           wire.preloaded, wire.read_only,
                                           wire.tile_major, wire.role});
             const auto& allocated = registry_.at(wire.id);
+            timing_.logical_allocated_bytes[wire.tier] += allocated.byte_size();
             timing_.tensor_addresses[wire.tier].emplace(
                 wire.name, allocated.global_base_address);
             continue;
@@ -586,6 +601,7 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
             launch_timing.start_cycle = simulator_->cycle;
             launch_timing.l2_lines_before = l2_->resident_line_count();
             const auto l2_before = l2_->read_counters();
+            const auto links_before = link_bytes(*memory_, simulator_->cycle);
             const auto background_before = memory_->background_cycles();
             simulator_->attach_graph(*active_dag);
             if (panel)
@@ -626,6 +642,8 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
             }
             launch_timing.complete_cycle =
                 std::max(simulator_->cycle, simulator_->memory_drain_cycle);
+            for (const auto& [name, after] : link_bytes(*memory_, launch_timing.complete_cycle))
+                launch_timing.link_bytes.emplace(name, after - links_before.at(name));
             launch_timing.background_compute_cycles =
                 simulator_->background_cycles_at_device_complete -
                 background_before;
@@ -704,6 +722,11 @@ void StreamingProgramRunner::execute_command(const CommandDef& command) {
                                                 simulator_->cycle);
     } else if (command.kind == "StreamSynchronize") {
         synchronize_memory();
+        timing_.link_bytes = link_bytes(*memory_, timing_.total_cycles);
+        if (registry_.address_layout().enabled) {
+            for (const auto tier : {MemoryTier::HBM, MemoryTier::HBF})
+                timing_.reserved_bytes.emplace(memory_tier_name(tier), registry_.reserved_bytes(tier));
+        }
     } else if (command.kind == "RecordEvent") {
         const auto inserted =
             events_.emplace(command.target, timing_.total_cycles).second;
