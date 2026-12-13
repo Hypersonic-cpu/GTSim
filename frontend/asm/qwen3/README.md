@@ -42,7 +42,7 @@ are in HBM in both programs.
 ```sh
 PYTHONPATH=frontend/src python3 -m compile.run_text \
   frontend/asm/qwen3/one_block.progir --lib frontend/lib \
-  --params frontend/asm/qwen3/b16.json
+  --params configs/software/qwen3/b16.json
 ```
 
 `--emit-ir --out DIR` optionally emits compact FlowIR/ArchIR. Full DAG
@@ -53,10 +53,10 @@ graphs at once.
 The independent CPU operator oracle is `frontend/tools/qwen_semantic_oracle.py`;
 `audit_qwen_addresses.py` checks request/head/split/expert association and position
 operands directly on structured Native IR. Neither claims numerical Transformer
-execution by GTSim. See `results.md` for completed comparisons and differences.
+execution by GTSim. See the [Qwen experiment results](../../../docs/experiments/qwen3/results.md).
 
 The current corrected schedules and completed reruns are documented in
-[`issue-aligned-results.md`](issue-aligned-results.md). `results.md` retains the
+[`issue-aligned-results.md`](../../../docs/experiments/qwen3/issue-aligned-results.md). `results.md` retains the
 initial comparison before the IR-only synchronization/precision correction.
 
 ## Run the simulator

@@ -100,7 +100,7 @@ partial_base(cta)  = (request*S + split)*HQ + head0
 ## 3. 新算子与需要更改的文件（优先追加，保留旧实现）
 
 1. 新增 `frontend/lib/fa3_gqa_decode_split.algoir`：数学 contract，复用 `fa3_reference.algoir` 的 `@qk` 与 `@pv` **matrix** op 定义，而不是复制 legacy `qk_product + qk_sum` / `pv_product + pv_sum`；增加上述 `m,ell,acc` 递推与 `@lse`，`@contract_Partial/@contract_LSE` 使用新的 split-major 行地址。参数 `%B,%HQ,%HKV,%D,%S,%TILE,%R,%NUM_SMS,%CONTEXTS` 以及由调用者/目标类型系统绑定的 dtype；派生维度由 `static.let` 计算。
-2. 新增 `frontend/lib/fa3_gqa_decode_split.flowir`：实现下节 IR 设计。必须有 `flow.matmul @qk`、`flow.matmul @pv`；QK 与 PV 的 work/fragment 必须采用 SM90 matrix 路径，不能被 `nvidia/vector.py` silently lowered 成 SIMD Multiply+Reduce。
+2. 新增 `frontend/lib/attention/gqa/fa3_gqa_decode_split.flowir`：实现下节 IR 设计。必须有 `flow.matmul @qk`、`flow.matmul @pv`；QK 与 PV 的 work/fragment 必须采用 SM90 matrix 路径，不能被 `nvidia/vector.py` silently lowered 成 SIMD Multiply+Reduce。
 3. 新增 `frontend/lib/fa3_gqa_combine.algoir` 和 `.flowir`：复制现有 combine 的 FP32 max/LSE/weights/numerator/denominator 算法，**仅改输入布局**，避免破坏 legacy combine。
 4. `frontend/asm/qwen3/flash-accel/one_block.progir` 和 `frontend/asm/qwen3/one_block.progir`：仅作为**Qwen 调用示例**增加 `PACK_GQA`、`R` 等实参和静态条件：`PACK_GQA && S>1` 用新的 packed split + packed combine；否则调用现有的 `fa3_decode{,_split}` 与原始 combine；旧配置仍复现原曲线。新增 `S=1` 的 packed 直存 kernel 可作为第二阶段，不要用 `S>1` kernel 无代价冒充 `S=1`。
 5. `frontend/tools/run_qwen_simulations.py`：作为一个可用的测试入口，增加 `--pack-gqa 0|1`、`--gqa-block-heads INT`、`--attention-splits N`、`--attention-kv-tile N`；**不允许借 `--gemm-bm/bn/bk` 修改 Attention**。保留所有参数到 provenance，并按精确哈希区分实验。

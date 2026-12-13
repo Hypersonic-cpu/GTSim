@@ -126,7 +126,7 @@ def main():
     assert launches["q_norm_rope"].attributes != launches["k_norm_rope"].attributes
     assert dict(launches["q_norm_rope"].attributes)["CONTEXTS"] == "%CONTEXTS"
     assert launches["v_extract"].implementation == "extract_flow"
-    swiglu = parse_file("frontend/lib/swiglu.flowir").regions[0]
+    swiglu = parse_file("frontend/lib/ffn/common/swiglu.flowir").regions[0]
     gate, up = swiglu.ops[:2]
     assert (
         gate.region.offsets[1].expression == "0"

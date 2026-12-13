@@ -24,12 +24,12 @@ GROUPS = (
 
 def schedule_variants(directory):
     directory.mkdir(parents=True, exist_ok=True)
-    for source in LIB.glob("*ir"):
+    for source in LIB.rglob("*.flowir"):
         link = directory / source.name
         if not link.exists():
             link.symlink_to(source.resolve())
     for family in ("small_m_gemm", "grouped_gemm"):
-        template = (LIB / f"{family}.flowir").read_text()
+        template = (LIB / ("linear" if family == "small_m_gemm" else "ffn/moe") / f"{family}.flowir").read_text()
         for bn in (128, 256):
             scratch = 2 * (16 * 16 + 16 * bn) * 2 + 16 * bn * 2
             text = template.replace(f"@{family}_flow", f"@{family}_flow_bn{bn}")
@@ -281,7 +281,7 @@ def main():
     lib = inputs / "lib"
     schedule_variants(lib)
 
-    params = json.loads((QWEN / "b1.json").read_text())
+    params = json.loads((Path("configs/software/qwen3/b1.json")).read_text())
     if params["B"] != 1 or params["NUM_SMS"] != 132:
         raise ValueError("expected fixed Qwen B=1, 132 SM experiment parameters")
     matrix_heights = {
@@ -348,7 +348,7 @@ def main():
         sys.executable,
         "frontend/tools/run_qwen_simulations.py",
         "--params",
-        str(QWEN / "b1.json"),
+        str(Path("configs/software/qwen3/b1.json")),
         "--lib",
         str(lib),
         "--runner",

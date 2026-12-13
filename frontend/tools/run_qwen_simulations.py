@@ -85,7 +85,7 @@ def plan_program(
     layouts = layouts or {}
     placements = placements or {}
     flow = compile_program(
-        source, params, list(lib.glob("*.flowir"))
+        source, params, list(lib.rglob("*.flowir"))
     )
     root = bound_resolver(flow.static, Resolver(EMPTY, {})).materialize_constants()
     if gemm_tiling is not None:
@@ -284,7 +284,7 @@ def run_streaming_interface(
     source_paths = sorted(
         [
             *Path("frontend/src").rglob("*.py"),
-            *args.lib.glob("*ir"),
+            *args.lib.rglob("*.flowir"),
             args.source,
             *([args.params] if args.params else []),
         ]
@@ -446,7 +446,7 @@ def run_streaming_interface(
     )
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--params", type=Path)
     parser.add_argument("--param", metavar="NAME=VALUE", action="append", default=[])
@@ -484,7 +484,7 @@ def main():
     parser.add_argument("--measure-memory-operation", action="append", default=[],
                         help="Record TMA coordinates and cycles for this Flow operation name")
     parser.add_argument("--out", type=Path, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not 0 < args.max_frame <= 0xFFFFFFFF:
         parser.error("--max-frame must be in [1, 4294967295]")
     params = json.loads(args.params.read_text()) if args.params else {}

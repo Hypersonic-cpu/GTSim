@@ -34,7 +34,7 @@ class PrefetchPanelTests(unittest.TestCase):
 }
 """)
             flow = compile_program(source, {},
-                                   [library / "small_m_gemm.flowir"])
+                                   [library / "linear/small_m_gemm.flowir"])
         config = Residency(2, 8, 96, 32, 4096, 0, 32768, buffer_count=2, streaming=True)
         plan = optimize(flow, config, {"A": None, "B": None, "C": None})
         arch = lower_flow(plan.flow)

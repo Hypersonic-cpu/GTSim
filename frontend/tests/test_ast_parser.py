@@ -15,6 +15,7 @@ from parser import ast as A
 from parser.json_codec import dumps
 
 REFERENCE = SRC.parent / "asm/gemm/reference"
+GEMM = SRC.parent / "lib/linear/gemm_reference.flowir"
 
 
 class ASTParserTests(unittest.TestCase):
@@ -29,7 +30,7 @@ class ASTParserTests(unittest.TestCase):
         self.assertEqual(prog.tensors[0].shape, ("M", "K"))
         self.assertEqual(prog.launches[0].implementation, "gemm_reference_flow")
         self.assertEqual(prog.commands[1].after, ("e0",))
-        flow = parser.parse_file(REFERENCE / "gemm.flowir")
+        flow = parser.parse_file(GEMM)
         self.assertIs(type(flow), A.FlowIR)
         self.assertEqual(flow.regions[0].inputs, ("A", "B"))
         self.assertEqual(flow.regions[0].outputs, ("C",))
@@ -45,8 +46,8 @@ class ASTParserTests(unittest.TestCase):
         )
 
     def test_assembly_roundtrip_and_mutations_use_fields(self):
-        for file in ("example.progir", "gemm.flowir"):
-            obj = parser.parse_file(REFERENCE / file)
+        for file in (REFERENCE / "example.progir", GEMM):
+            obj = parser.parse_file(file)
             self.assertEqual(parser.parse(parser.serialize(obj)), obj)
             self.assertEqual(parser.parse(dumps(obj)), obj)
             changed = replace(obj, symbol=obj.symbol + "_edited")
@@ -58,7 +59,7 @@ class ASTParserTests(unittest.TestCase):
                     ),
                 )
             self.assertEqual(parser.parse(parser.serialize(changed)), changed)
-        flow = parser.parse_file(REFERENCE / "gemm.flowir")
+        flow = parser.parse_file(GEMM)
         changed = replace(
             flow,
             regions=(
@@ -78,7 +79,7 @@ class ASTParserTests(unittest.TestCase):
             self.assertEqual(parser.parse_file(output), changed)
 
     def test_static_conditions_are_typed_and_roundtrip_from_fields(self):
-        source = (REFERENCE / "gemm.flowir").read_text()
+        source = (GEMM).read_text()
         flow = parser.parse(source)
         self.assertIs(type(flow.static.predicates[0]), A.StaticPredicate)
         self.assertIs(type(flow.regions[0].static_ifs[0]), A.StaticIf)
@@ -157,7 +158,7 @@ class ASTParserTests(unittest.TestCase):
                 "static.if <true> {\n}\nstatic.else {\n}\nstatic.elif <false> {\n}\n"
             )
 
-        source = (REFERENCE / "gemm.flowir").read_text()
+        source = (GEMM).read_text()
         first = """  static.if <%has_previous_k> {
     flow.dependency_rule @previous_load from[@load_A.complete, @load_B.complete] at[%wave = %wave, %k = %k-1] select<all>
   }"""
@@ -186,8 +187,8 @@ class ASTParserTests(unittest.TestCase):
   static.pred %compiler_enabled = %compiler_count > 1
   static.require <%compiler_count > 0>
 """
-        for filename in ("example.progir", "gemm.flowir"):
-            source = (REFERENCE / filename).read_text()
+        for file in (REFERENCE / "example.progir", GEMM):
+            source = file.read_text()
             source = source.replace("{\n", "{\n" + declaration, 1)
             root = parser.parse(source)
             self.assertIs(type(root.static), A.StaticDeclarations)
@@ -213,7 +214,7 @@ class ASTParserTests(unittest.TestCase):
 
     def test_canonical_ir_class_structural_roundtrip(self):
         prog = parser.parse_file(REFERENCE / "example.progir")
-        flow = parser.parse_file(REFERENCE / "gemm.flowir")
+        flow = parser.parse_file(GEMM)
         from compile import lower_flow
 
         arch = lower_flow(flow)
@@ -251,7 +252,7 @@ class ASTParserTests(unittest.TestCase):
             self.assertFalse(hasattr(A, name), name)
 
     def test_flow_compute_opcode_roundtrip(self):
-        source = (SRC.parent / "lib/swiglu.flowir").read_text()
+        source = (SRC.parent / "lib/ffn/common/swiglu.flowir").read_text()
         flow = parser.parse(source)
         opcodes = {op.compute_opcode for op in flow.regions[0].ops}
         self.assertIn(A.NativeOpcode.MUL, opcodes)
@@ -271,7 +272,7 @@ class ASTParserTests(unittest.TestCase):
         ):
             with self.subTest(text=text), self.assertRaises(parser.ParseError):
                 parser.parse(text)
-        original = (REFERENCE / "gemm.flowir").read_text()
+        original = (GEMM).read_text()
         with self.assertRaises(parser.ParseError):
             parser.parse(
                 original.replace(
@@ -282,7 +283,7 @@ class ASTParserTests(unittest.TestCase):
             parser.parse_file(REFERENCE / "missing.flowir")
 
     def test_flow_names_and_tile_geometry_are_not_workload_presets(self):
-        text = (REFERENCE / "gemm.flowir").read_text()
+        text = (GEMM).read_text()
         text = (
             text.replace("load_A", "read_left")
             .replace("load_B", "read_right")
@@ -298,7 +299,7 @@ class ASTParserTests(unittest.TestCase):
         self.assertEqual(parser.parse(parser.serialize(flow)), flow)
 
     def test_raw_strings_legacy_fields_and_missing_config_are_rejected(self):
-        obj = parser.parse_file(REFERENCE / "gemm.flowir")
+        obj = parser.parse_file(GEMM)
         raw = json.loads(dumps(obj))
         raw["tensors"][0]["dtype"] = "fp16"
         with self.assertRaisesRegex(parser.ParseError, "DataType"):
@@ -313,7 +314,7 @@ class ASTParserTests(unittest.TestCase):
             parser.parse(json.dumps(raw))
         with self.assertRaisesRegex(parser.ParseError, "schedule_config"):
             parser.parse(
-                (REFERENCE / "gemm.flowir").read_text().replace("stages(2)", "")
+                (GEMM).read_text().replace("stages(2)", "")
             )
     def test_no_legacy_imports_and_no_stdlib_ast_shadowing(self):
         code = """
@@ -324,8 +325,8 @@ class Block(importlib.abc.MetaPathFinder):
 sys.meta_path.insert(0,Block())
 import parser,ast,dataclasses
 assert hasattr(ast,"parse")
-for file in ("example.progir","gemm.flowir"):
- obj=parser.parse_file(sys.argv[1]+"/"+file)
+for file in sys.argv[1:]:
+ obj=parser.parse_file(file)
  assert parser.parse(parser.serialize(obj))==obj
 assert not any(n.startswith("gtsim_frontend") for n in sys.modules)
 """
@@ -334,7 +335,8 @@ assert not any(n.startswith("gtsim_frontend") for n in sys.modules)
                 sys.executable,
                 "-c",
                 "import sys;sys.path.insert(0," + repr(str(SRC)) + ");" + code,
-                str(REFERENCE),
+                str(REFERENCE / "example.progir"),
+                str(GEMM),
             ],
             check=True,
         )

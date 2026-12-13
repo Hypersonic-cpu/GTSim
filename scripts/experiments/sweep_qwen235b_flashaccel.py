@@ -33,7 +33,7 @@ else:
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 SOURCE = REPOSITORY / "frontend/asm/qwen3/flash-accel/one_block.progir"
-PARAMS = REPOSITORY / "frontend/asm/qwen3/qwen3-235b-a22b-b1.json"
+PARAMS = REPOSITORY / "configs/software/qwen3/qwen3-235b-a22b-b1.json"
 ARCHITECTURE = REPOSITORY / "configs/v0.1.0/h100-sxm.yaml"
 FULL_HBM_MEMORY = REPOSITORY / "configs/memconf/0F5M_channels.yaml"
 FLASHACCEL_MEMORY = REPOSITORY / "configs/memconf/4F1M_flashaccel_32m.yaml"
@@ -638,7 +638,7 @@ async def run_program_sweep(args, specification):
         "--runner", str(runner), "--architecture", str(architecture), "--memory",
         str(memory), "--max-cycles", "1000000000",
     )
-    inputs = [runner, source, driver, architecture, memory, *library.glob("*ir"),
+    inputs = [runner, source, driver, architecture, memory, *library.rglob("*.flowir"),
               *(REPOSITORY / "frontend/src").rglob("*.py")]
     if args.params:
         inputs.append(args.params.resolve())

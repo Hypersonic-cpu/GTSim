@@ -7,6 +7,7 @@ name = "gtsim-frontend"
 version = "0.1.0"
 description = "Versioned layered IR for GTSim reference kernels"
 requires-python = ">=3.10"
+dependencies = ["PyYAML>=6"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

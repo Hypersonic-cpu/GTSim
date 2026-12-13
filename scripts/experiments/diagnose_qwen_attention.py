@@ -36,7 +36,7 @@ async def main():
             arch_path.write_text(configs[0])
             mem_path.write_text(configs[1])
             command = [sys.executable, str(ROOT / "frontend/tools/run_qwen_simulations.py"),
-                       "--params", str(ROOT / "frontend/asm/qwen3/qwen3-235b-a22b-b1.json"),
+                       "--params", str(ROOT / "configs/software/qwen3/qwen3-235b-a22b-b1.json"),
                        "--source", str(ROOT / "frontend/asm/qwen3/flash-accel/one_block.progir"),
                        "--runner", str(ROOT / "build/gtsim_program"),
                        "--architecture", str(arch_path), "--memory", str(mem_path),

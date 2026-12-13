@@ -36,7 +36,7 @@ def run_case(out, workload, backend, prefetch, streaming=True, base_die_sram_mib
     else:
         source = ROOT / 'frontend/asm/qwen3/one_block.progir'
         param_file = 'b1.json' if workload == 'qwen30b' else 'qwen3-235b-a22b-b1.json'
-        params = json.loads((source.parent / param_file).read_text())
+        params = json.loads((ROOT / "configs/software/qwen3" / param_file).read_text())
         weights = re.findall(r'prog.tensor @(W_\w+)\s*:', source.read_text())
     inputs = case / 'inputs'
     inputs.mkdir()

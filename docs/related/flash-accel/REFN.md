@@ -161,7 +161,7 @@ hbf:
 
 ### 4.2 Qwen3-30B-A3B：具体权重消费顺序
 
-直接以 `frontend/asm/qwen3/flash-accel/one_block.progir` 和 `frontend/lib/grouped_gemm.flowir` 为准：
+直接以 `frontend/asm/qwen3/flash-accel/one_block.progir` 和 `frontend/lib/ffn/moe/grouped_gemm.flowir` 为准：
 
 ```text
 W_input_norm
@@ -292,7 +292,7 @@ Canceled                             +--------------------+--> Released
 
 ## 8. Qwen3-30B-A3B：统一的并发验证方案
 
-- Workload：`frontend/asm/qwen3/flash-accel/one_block.progir`；参数 `frontend/asm/qwen3/b1_ctx512.json`（B=1, E=128, TopK=8, S=4），固定 `ROUTE_IDS`；不要换成只测一个 Expert 的 `--focus-launch`。
+- Workload：`frontend/asm/qwen3/flash-accel/one_block.progir`；参数 `configs/software/qwen3/b1_ctx512.json`（B=1, E=128, TopK=8, S=4），固定 `ROUTE_IDS`；不要换成只测一个 Expert 的 `--focus-launch`。
 - Hardware：4 HBF + 1 Naive HBM 的 `configs/memconf/4F1M_grouped_planes.yaml`；派生 HBFine/EventLab/FlashLab 仅更换 Backend 类型，保持**相同 geometry、SRAM、address policy**。FullHBM 为 `configs/memconf/full-hbm.yaml` + Naive HBM。不要使用 Ramulator2 做本次 HBM 基准。
 - HBFine、FlashLab 和 FullHBM 各进行 `prefetch=on/off` 两组。FullHBM 的 `on` 明确记录为 `disabled_fullhbm`（应等于 `off`），这是程序开关的空操作自检，不是预取收益测试。总共 6 个 Case；EventLab 暂不运行。
 - `on/off` 必须使用**同一计算 Partition、GEMM Tiling、Tensor 物理 Placement（同一 Backend 内）**，只有 Prefetch Engine 的启用状态不同；否则不能对比 Prefetch 的效果。
@@ -315,7 +315,7 @@ done
 OUT="${OUT:-results/flashaccel-qwen-$(date +%Y%m%d-%H%M%S)}"
 RUNNER="${RUNNER:-build-backends/gtsim_program}"
 POLICY="${POLICY:-configs/flashaccel/qwen30b_repro.json}"
-PARAMS="${PARAMS:-frontend/asm/qwen3/b1_ctx512.json}"
+PARAMS="${PARAMS:-configs/software/qwen3/b1_ctx512.json}"
 SOURCE="frontend/asm/qwen3/flash-accel/one_block.progir"
 ARCH="configs/v0.1.0/h100-sxm.yaml"
 HBF_BASE="configs/memconf/4F1M_grouped_planes.yaml"
@@ -464,7 +464,7 @@ exit "$failed"
 ## 10. 来源与实现参考
 
 - FlashAccel v2: `docs/related/flash-accel/2607.10186v2.pdf`；公开摘要：<https://arxiv.org/abs/2607.10186>。重点 §V-A, Fig.7 / §VI-B3, Fig.12 / §VII-A。论文**没有**规定 MoE 各 Expert 在同拓扑级的唯一 tie-break，也**没有**规定使用 GTSim 的 M/N/K 内部具体切块参数。
-- 当前 GTSim：<https://github.com/Hypersonic-cpu/GTSim/tree/a2d918204c9163b85e559ac6480f29805f8a2fa7>，重点 `frontend/src/compile/opt/prefetch.py`、`frontend/src/compile/streaming.py`、`frontend/lib/grouped_gemm.flowir`、`src/runtime/kernel_prefetch_session.h`、`include/memory/system.h`、`src/memory/sram.cpp`、`src/memory/{hbfine,eventlab,flashlab}.cpp`。
+- 当前 GTSim：<https://github.com/Hypersonic-cpu/GTSim/tree/a2d918204c9163b85e559ac6480f29805f8a2fa7>，重点 `frontend/src/compile/opt/prefetch.py`、`frontend/src/compile/streaming.py`、`frontend/lib/ffn/moe/grouped_gemm.flowir`、`src/runtime/kernel_prefetch_session.h`、`include/memory/system.h`、`src/memory/sram.cpp`、`src/memory/{hbfine,eventlab,flashlab}.cpp`。
 - HBFine 自有实现：<https://github.com/Hypersonic-cpu/HBFine/tree/abda9f3b946c073a5a1037f9ef963845f2e5325a>，重点 `include/hbfine/address.hpp`、`src/controller.cpp`。
 - Qwen3 MoE fused GateUp/Down 语义：<https://github.com/huggingface/transformers/blob/main/src/transformers/models/qwen3_moe/modeling_qwen3_moe.py>。
 - 预测式 Expert Prefetch 是**不同研究方向**、本计划明确不采用：<https://arxiv.org/abs/2607.24787>、<https://arxiv.org/abs/2511.10676>。

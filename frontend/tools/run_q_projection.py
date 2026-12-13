@@ -31,7 +31,7 @@ def compile_case(schedule, hardware, *, diagnostic=None, memory=None):
     source = parse_file(SOURCE)
     params = dict(BN=schedule.bn, BK=schedule.bk, SPLIT_K=schedule.split_k)
     params.update(diagnostic or {})
-    flow = compile_program(SOURCE, params, LIBRARY.glob("q_*.flowir"))
+    flow = compile_program(SOURCE, params, LIBRARY.rglob("q_*.flowir"))
     flow = specialize_q_projection(flow, schedule, hbf=hardware == "4f1m")
     arch = lower_flow(flow)
     root = bound_resolver(flow.static, Resolver(EMPTY, {})).materialize_constants()

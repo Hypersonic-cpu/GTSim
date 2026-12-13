@@ -21,7 +21,12 @@ def compile_program(program_path, parameters, kernel_paths):
     root = bound_resolver(static, Resolver(EMPTY, {}))
     program = bind_data_types(program, root)
     (stream,) = program.streams
-    kernels = {source_symbol(path): Path(path) for path in kernel_paths}
+    kernels = {}
+    for path in sorted(set(map(Path, kernel_paths))):
+        symbol = source_symbol(path)
+        if symbol in kernels:
+            raise ValueError(f"duplicate FlowIR symbol @{symbol} in {kernels[symbol]} and {path}")
+        kernels[symbol] = path
     tensors = {tensor.id: tensor for tensor in program.tensors}
     invocations = {inv.id: inv for inv in program.launches}
     regions, events, produced = [], {}, {t.id for t in program.tensors if t.external}
@@ -41,6 +46,8 @@ def compile_program(program_path, parameters, kernel_paths):
         invocation = invocations[command.target]
         if not set(invocation.inputs) <= produced:
             raise ValueError(f"input has no preceding producer: {invocation.id}")
+        if invocation.implementation not in kernels:
+            raise ValueError(f"{invocation.id}: unknown FlowIR symbol @{invocation.implementation}")
         flow = parse_file(kernels[invocation.implementation])
         (kernel,) = flow.regions
         if (len(kernel.inputs), len(kernel.outputs)) != (

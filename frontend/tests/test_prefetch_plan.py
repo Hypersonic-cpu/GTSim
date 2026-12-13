@@ -34,7 +34,7 @@ class PrefetchPlanTests(unittest.TestCase):
             flow = compile_program(
                 source,
                 {},
-                list(library.glob("*.flowir")),
+                list(library.rglob("*.flowir")),
             )
         original = expand_arch(lower_flow(flow))[2]
 
@@ -100,7 +100,7 @@ class PrefetchPlanTests(unittest.TestCase):
             flow = compile_program(
                 source,
                 {},
-                list(library.glob("*.flowir")),
+                list(library.rglob("*.flowir")),
             )
         plan = optimize(flow, Residency(2, 8, 96, 32, 4096, 0, 131072))
         self.assertEqual(len(plan.flow.regions), 2)

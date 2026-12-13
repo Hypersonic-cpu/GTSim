@@ -23,7 +23,7 @@ def main():
     flow = compile_program(
         args.source,
         json.loads(args.params.read_text()),
-        list(args.lib.glob("*.flowir")),
+        list(args.lib.rglob("*.flowir")),
     )
     arch = lower_flow(flow)
     if args.emit_ir:

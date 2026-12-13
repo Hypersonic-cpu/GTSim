@@ -15,8 +15,8 @@ class FlashAccelBarrierTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         flow = compile_program(
             root / "asm/qwen3/flash-accel/one_block.progir",
-            json.loads((root / "asm/qwen3/b1.json").read_text()),
-            list((root / "lib").glob("*.flowir")),
+            json.loads((root.parent / "configs/software/qwen3/b1.json").read_text()),
+            list((root / "lib").rglob("*.flowir")),
         )
         flow = replace(
             flow,
@@ -116,7 +116,7 @@ class FlashAccelBarrierTests(unittest.TestCase):
             flow = compile_program(
                 source,
                 {},
-                list((root / "lib").glob("*.flowir")),
+                list((root / "lib").rglob("*.flowir")),
             )
         flow = replace(
             flow,

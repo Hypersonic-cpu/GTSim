@@ -214,7 +214,7 @@ PYTHONPATH=frontend/src python3 -m compile frontend/asm/flash-accel/gemm.progir 
   --lib frontend/lib --param NUM_SMS=132 -o /tmp/flash-gemm.dag.json \
   --runtime-dir /tmp/flash-gemm
 PYTHONPATH=frontend/src python3 -m compile frontend/asm/flash-accel/fa3.progir \
-  --lib frontend/lib --params frontend/asm/flash-accel/fa3.json \
+  --lib frontend/lib --params configs/software/flash-accel/fa3.json \
   -o /tmp/flash-fa3.dag.json --runtime-dir /tmp/flash-fa3
 build-backends/gtsim_program configs/v0.1.0/h100-sxm.yaml --memory-config \
   configs/memconf/2F3M_grouped_planes.yaml /tmp/flash-fa3/program.gtsir
@@ -262,7 +262,7 @@ checks the existing request, head, RoPE position and expert associations.
 ```sh
 PYTHONPATH=frontend/src python3 frontend/tools/run_qwen_simulations.py \
   --source frontend/asm/qwen3/flash-accel/one_block.progir \
-  --params frontend/asm/qwen3/b1.json --runner build-backends/gtsim_program \
+  --params configs/software/qwen3/b1.json --runner build-backends/gtsim_program \
   --architecture configs/v0.1.0/h100-sxm.yaml \
   --memory configs/memconf/2F3M_grouped_planes.yaml \
   --out validation/results/flash-accel/step5/qwen-b1-hbf
@@ -452,7 +452,7 @@ original launch boundary. The generic runtime admits the FIFO head as SRAM
 becomes available and lets kernels use the original read path while waiting.
 The ProgIR and standard operator libraries contain no prefetch instructions.
 
-Use `--prefetch-config frontend/asm/flash-accel/residency.json` with
+Use `--prefetch-config configs/software/flash-accel/residency.json` with
 `python -m compile --runtime-dir ...` or the streaming simulation runner.
 The residency JSON must match the grouped, aligned memory configuration and
 its opt-in SRAM capacities. The Qwen run uses the Step 6 SRAM timing assumptions.

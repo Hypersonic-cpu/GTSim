@@ -24,12 +24,12 @@ class StructuredGemmTilingTests(unittest.TestCase):
         cls.source = root / "frontend/asm/qwen3/flash-accel/one_block.progir"
         cls.library = root / "frontend/lib"
         params = json.loads(
-            (root / "frontend/asm/qwen3/qwen3-235b-a22b-b1.json").read_text()
+            (root / "configs/software/qwen3/qwen3-235b-a22b-b1.json").read_text()
         )
         cls.flow = compile_program(
             cls.source,
             params,
-            list(cls.library.glob("*.flowir")),
+            list(cls.library.rglob("*.flowir")),
         )
         cls.root = bound_resolver(
             cls.flow.static, Resolver(EMPTY, {})

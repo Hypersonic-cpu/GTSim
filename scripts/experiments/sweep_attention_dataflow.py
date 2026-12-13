@@ -120,7 +120,7 @@ def profiles(output):
 
 def input_signature(runner, model, hardware):
     paths = [runner, model, ROOT / DRIVER, *FRONTEND.joinpath("src").rglob("*.py")]
-    paths += list(FRONTEND.joinpath("lib").glob("*ir"))
+    paths += list(FRONTEND.joinpath("lib").rglob("*.flowir"))
     paths += [FRONTEND / "asm/qwen3/experiments/attention_dataflow.progir",
               ROOT / "frontend/tools/run_qwen_simulations.py",
               *[p.memory for p in hardware.values()], *[p.arch for p in hardware.values()]]

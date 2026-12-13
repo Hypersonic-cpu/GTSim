@@ -200,7 +200,7 @@ def instantiate(source, lib, model, candidate):
         tensors["LSE"] = scratch("LSE", (batch * hq, 1))
 
     def load(name, params, inputs, outputs):
-        base = parse_file(lib / name)
+        base = parse_file(lib / "attention/gqa" / name)
         (region,) = base.regions
         region = replace(
             region, static=replace(base.static, arguments=bindings(params)),

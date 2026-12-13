@@ -39,7 +39,7 @@ performance at 4 KiB granularity.
 
 ## 2. Qwen GEMM Groups and Compute-Tiling Candidates
 
-Use `frontend/asm/qwen3/b1.json` as the initial workload configuration.
+Use `configs/software/qwen3/b1.json` as the initial workload configuration.
 
 The GEMMs are:
 

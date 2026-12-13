@@ -17,7 +17,7 @@ CONTEXTS = (10000, 16384, 24576, 32000, 12000, 20000, 28000, 30000)
 
 def parameters(batch, seed):
     """Resolve a synthetic router trace before static IR expansion."""
-    params = json.loads((QWEN / "b1.json").read_text())
+    params = json.loads((Path("configs/software/qwen3/b1.json")).read_text())
     ids, probabilities = [], []
     for token in range(batch):
         logits = []

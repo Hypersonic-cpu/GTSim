@@ -28,17 +28,29 @@ it before the next launch.
 
 ## Compile and run
 
+Install the frontend with `python3 -m pip install -e frontend`. Run a
+configured experiment from the repository root after building `gtsim_program`.
+
+```sh
+PYTHONPATH=frontend/src python3 frontend/tools/run_experiment.py \
+  configs/experiments/qwen3_b1_simple_hbm.yaml --runner build/gtsim_program \
+  --out validation/results/qwen3-b1
+```
+
+See the [experiment platform plan](../docs/experiment-platform-plan.md) for
+the configuration and directory layout.
+
 ```sh
 PYTHONPATH=frontend/src python3 -m compile \
   frontend/asm/gemm/reference/two_gemms.progir \
-  --lib frontend/asm/gemm/reference \
+  --lib frontend/lib \
   --param NUM_SMS=1 \
   -o /tmp/two_gemms.flowir
 
 PYTHONPATH=frontend/src python3 -m compile.run_text \
   frontend/asm/qwen3/one_block.progir \
   --lib frontend/lib \
-  --params frontend/asm/qwen3/b1.json
+  --params configs/software/qwen3/b1.json
 ```
 
 The runtime entry point is stream-only:
@@ -47,7 +59,7 @@ The runtime entry point is stream-only:
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build --target gtsim_program --parallel
 PYTHONPATH=frontend/src python3 frontend/tools/run_qwen_simulations.py \
-  --params frontend/asm/qwen3/b1.json \
+  --params configs/software/qwen3/b1.json \
   --runner build/gtsim_program \
   --architecture configs/v0.1.0/h100-sxm.yaml \
   --memory configs/v0.1.0/memory_full_hbm-0F5M.yaml \

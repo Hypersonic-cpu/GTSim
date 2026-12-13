@@ -24,7 +24,7 @@ def main():
     if args.params:
         parameters = {**json.loads(args.params.read_text()), **parameters}
     if args.lib:
-        args.flow += [str(p) for p in args.lib.glob("*.flowir")]
+        args.flow += [str(p) for p in args.lib.rglob("*.flowir")]
     source = parse_file(args.source)
     if isinstance(source, A.ProgIR):
         source = compile_program(args.source, parameters, args.flow)

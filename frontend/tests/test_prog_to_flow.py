@@ -21,11 +21,23 @@ def build(program=None, sms=1):
     return compile_program(
         program or REFERENCE / "two_gemms.progir",
         {"NUM_SMS": sms},
-        [REFERENCE / "gemm.flowir"],
+        [SRC.parent / "lib/linear/gemm_reference.flowir"],
     )
 
 
 class ProgramToFlowTests(unittest.TestCase):
+    def test_duplicate_library_symbols_report_both_paths(self):
+        kernel = SRC.parent / "lib/linear/gemm_reference.flowir"
+        with TemporaryDirectory() as temp:
+            duplicate = Path(temp) / "duplicate.flowir"
+            duplicate.write_text(kernel.read_text())
+            with self.assertRaisesRegex(ValueError, "duplicate FlowIR symbol") as error:
+                compile_program(
+                    REFERENCE / "two_gemms.progir", {"NUM_SMS": 1}, [kernel, duplicate]
+                )
+            self.assertIn(str(kernel), str(error.exception))
+            self.assertIn(str(duplicate), str(error.exception))
+
     def test_two_gemms_reuse_one_schedule_and_share_actual_intermediate(self):
         flow = build()
         self.assertIs(type(flow), A.FlowIR)
@@ -116,8 +128,8 @@ class ProgramToFlowTests(unittest.TestCase):
         qwen = frontend / "asm/qwen3"
         flow = compile_program(
             qwen / "one_block.progir",
-            json.loads((qwen / "b1.json").read_text()),
-            (frontend / "lib").glob("*.flowir"),
+            json.loads((frontend.parent / "configs/software/qwen3/b1.json").read_text()),
+            (frontend / "lib").rglob("*.flowir"),
         )
         self.assertTrue(any(region.static_ifs for region in flow.regions))
         self.assertEqual(parse(serialize(flow)), flow)

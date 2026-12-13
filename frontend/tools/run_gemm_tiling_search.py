@@ -32,7 +32,7 @@ def candidates(hardware):
 
 
 def flow_variant(family, bn, bk):
-    text = (LIB / f"{family}.flowir").read_text()
+    text = (LIB / ("linear" if family == "small_m_gemm" else "ffn/moe") / f"{family}.flowir").read_text()
     text = text.replace(f"@{family}_flow", f"@{family}_flow_n{bn}_k{bk}")
     for old, new in (
         ("ceildiv(%N,64)", f"ceildiv(%N,{bn})"),
@@ -89,7 +89,7 @@ def prepare(args):
         )
     )
     tiles = candidates(hardware)
-    for path in LIB.glob("*ir"):
+    for path in LIB.rglob("*.flowir"):
         link = lib / path.name
         if not link.exists():
             link.symlink_to(path.resolve())

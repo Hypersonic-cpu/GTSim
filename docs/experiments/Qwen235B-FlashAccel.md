@@ -41,7 +41,7 @@ Use the existing source:
 
 Use the existing parameter file as the base:
 
-`frontend/asm/qwen3/qwen3-235b-a22b-b1.json`
+`configs/software/qwen3/qwen3-235b-a22b-b1.json`
 
 Keep all model dimensions and routing information identical:
 

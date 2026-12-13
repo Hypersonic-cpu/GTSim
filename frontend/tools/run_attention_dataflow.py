@@ -18,7 +18,7 @@ from run_qwen_simulations import run_streaming_interface
 
 LIB = Path("frontend/lib")
 SOURCE = Path("frontend/asm/qwen3/experiments/attention_dataflow.progir")
-MODEL = Path("frontend/asm/qwen3/qwen3-235b-a22b-b1.json")
+MODEL = Path("configs/software/qwen3/qwen3-235b-a22b-b1.json")
 ARCH = Path("configs/v0.1.0/h100-sxm.yaml")
 
 class UnsupportedDataflow(ValueError):

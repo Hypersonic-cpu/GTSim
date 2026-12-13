@@ -10,7 +10,7 @@ done
 OUT="${OUT:-validation/results/flashaccel-qwen-$(date +%Y%m%d-%H%M%S)}"
 RUNNER="${RUNNER:-build/gtsim_program}"
 POLICY="${POLICY:-configs/flashaccel/qwen30b_repro.json}"
-PARAMS="${PARAMS:-frontend/asm/qwen3/b1_ctx512.json}"
+PARAMS="${PARAMS:-configs/software/qwen3/b1_ctx512.json}"
 SOURCE="frontend/asm/qwen3/flash-accel/one_block.progir"
 ARCH="configs/v0.1.0/h100-sxm.yaml"
 HBF_BASE="configs/memconf/4F1M_grouped_planes.yaml"

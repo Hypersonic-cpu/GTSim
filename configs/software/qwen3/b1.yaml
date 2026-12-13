@@ -1,0 +1,3 @@
+version: 1
+program: frontend/asm/qwen3/one_block.progir
+parameters: configs/software/qwen3/b1.json
