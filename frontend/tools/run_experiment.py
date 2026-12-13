@@ -74,13 +74,14 @@ def trace_window(options, inputs):
     }
 
 
-def synthetic_decode(options, inputs, execution):
+def synthetic_decode(options, inputs, execution, layer_specs=None):
     from workload.glm5 import assemble, synthetic_decode_inputs
     from workload.glm5_trace import load_model, sha256
+    from workload.layers import decoder_layers
 
     options = mapping(options, "software.parameters", {
         "model", "first_layer", "layers", "layout", "index_layout", "sms",
-        "selector_cost",
+        "selector_cost", "top_k",
     })
     execution = mapping(execution, "execution", {
         "phase", "batch_size", "initial_context_length", "steps",
@@ -102,14 +103,27 @@ def synthetic_decode(options, inputs, execution):
     selector = mapping(options["selector_cost"], "selector_cost", {"scans", "refinement"})
     model_path = Path(options["model"])
     model = load_model(model_path)
-    first, count, sms = (options[name] for name in ("first_layer", "layers", "sms"))
+    top_k = options.get("top_k", model["index_topk"])
+    if type(top_k) is not int or top_k <= 0:
+        raise ValueError("top_k must be positive")
+    model["index_topk"] = top_k
+    layer_plan = None if layer_specs is None else decoder_layers(layer_specs, model)
+    if layer_plan is None:
+        first, count = (options[name] for name in ("first_layer", "layers"))
+        if (type(first) is not int or type(count) is not int
+            or first < 0 or count < 1 or first + count > model["num_hidden_layers"]):
+            raise ValueError("invalid synthetic decode layer interval")
+        layers = list(range(first, first + count))
+    else:
+        if options.keys() & {"first_layer", "layers"}:
+            raise ValueError("explicit layers replace the checkpoint layer interval")
+        layers = list(layer_plan)
+    sms = options["sms"]
     history = execution["initial_context_length"]
     scans, refinement = selector["scans"], selector["refinement"]
-    if (any(type(n) is not int for n in (first, count, sms, history, scans, refinement))
-        or min(first, history, refinement) < 0 or min(count, sms, scans) < 1
-        or first + count > model["num_hidden_layers"]):
+    if (any(type(n) is not int for n in (sms, history, scans, refinement))
+        or min(history, refinement) < 0 or min(sms, scans) < 1):
         raise ValueError("invalid synthetic decode geometry or selector cost")
-    layers = list(range(first, first + count))
     overlap = attention.get("layer_overlap")
     if overlap is not None and (
         type(overlap) is not int or not 0 <= overlap <= model["index_topk"]
@@ -117,11 +131,11 @@ def synthetic_decode(options, inputs, execution):
         raise ValueError("layer_overlap must count IDs between zero and Top-K")
     trace, routes, digest = synthetic_decode_inputs(
         model, layers, history, attention["seed"], routing["seed"], scans, refinement,
-        layer_overlap=overlap,
+        layer_overlap=overlap, layer_plan=layer_plan,
     )
     program, output = assemble(
         model, trace, routes, layers, 0, 1, options["layout"],
-        options.get("index_layout", "fp8"), "HBM", sms,
+        options.get("index_layout", "fp8"), "HBM", sms, layer_plan=layer_plan,
     )
     params = program.bindings()
     return program.render(output), params, program.roles, {
@@ -146,7 +160,7 @@ def main():
             "software", "hardware", "placement", "inputs", "execution",
         })
         software = declaration(Path(config["software"]), {
-            "program", "builder", "parameters", "tensor_roles",
+            "program", "builder", "parameters", "tensor_roles", "layers",
         })
         hardware = mapping(config["hardware"], "hardware", {"architecture", "memory"})
         parameters = software.get("parameters", {})
@@ -168,9 +182,13 @@ def main():
                 generated, parameters, roles, workload = trace_window(
                     parameters, config.get("inputs", {})
                 )
-            elif software["builder"] == "glm5.synthetic_decode":
+            elif software["builder"] in {"glm5.synthetic_decode", "decoder.pre_norm_residual"}:
+                layer_specs = software.get("layers")
+                if software["builder"] == "decoder.pre_norm_residual" and layer_specs is None:
+                    raise ValueError("decoder.pre_norm_residual requires software.layers")
                 generated, parameters, roles, workload = synthetic_decode(
-                    parameters, config.get("inputs", {}), config.get("execution", {})
+                    parameters, config.get("inputs", {}), config.get("execution", {}),
+                    layer_specs,
                 )
             else:
                 raise ValueError(f"unknown workload builder: {software['builder']}")

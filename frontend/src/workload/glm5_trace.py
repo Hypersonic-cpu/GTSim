@@ -79,9 +79,9 @@ class SelectionTrace:
     radix_scans: np.ndarray | None = None
     radix_refinement: np.ndarray | None = None
 
-    def selection(self, model, layer, first_row=0, count=None):
+    def selection(self, model, layer, first_row=0, count=None, *, index_source=None):
         """Return a query window and array slice suitable for IR static binding."""
-        source = source_layer(model, layer)
+        source = source_layer(model, layer) if index_source is None else index_source
         match = np.flatnonzero(self.layers == source)
         if len(match) != 1:
             raise ValueError(f"Trace is missing source layer {source} for layer {layer}")

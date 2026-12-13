@@ -3,8 +3,9 @@
 from .glm5_trace import kv_entry_bytes
 
 
-def parameters(model, trace, layer, first_row, queries, layout, splits, tile, stages, sms):
-    source, rows = trace.selection(model, layer, first_row, queries)
+def parameters(model, trace, layer, first_row, queries, layout, splits, tile, stages, sms,
+               *, index_source=None):
+    source, rows = trace.selection(model, layer, first_row, queries, index_source=index_source)
     return {
         "QUERIES": queries,
         "CONTEXT": trace.metadata["context_length"],
@@ -19,10 +20,11 @@ def parameters(model, trace, layer, first_row, queries, layout, splits, tile, st
     }
 
 
-def indexer_parameters(model, trace, layer, first_row, queries, layout, score_tile, scan_tile):
+def indexer_parameters(model, trace, layer, first_row, queries, layout, score_tile, scan_tile,
+                       *, index_source=None):
     if trace.radix_scans is None:
         raise ValueError("Regenerate the selection archive with the radix timing footprint")
-    source, rows = trace.selection(model, layer, first_row, queries)
+    source, rows = trace.selection(model, layer, first_row, queries, index_source=index_source)
     dim = model["index_head_dim"]
     if layout == "bf16":
         key_bytes = 2 * dim

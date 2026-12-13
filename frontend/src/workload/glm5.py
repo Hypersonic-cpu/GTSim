@@ -6,18 +6,21 @@ import numpy as np
 
 from .glm5_bind import indexer_parameters, parameters
 from .glm5_trace import SelectionTrace, source_layer
+from .layers import DENSE_FFN, MOE_FFN, DecoderLayer
 from .selection import selection_digest, uniform_ids
 
 ATTENTION_SPLITS = 8
 
 
 def synthetic_decode_inputs(model, layers, history, attention_seed, router_seed,
-                            radix_scans, refinement, *, layer_overlap=None):
+                            radix_scans, refinement, *, layer_overlap=None,
+                            layer_plan=None):
     """Inputs for one decode step of one request, with explicit selector cost."""
     topk = model["index_topk"]
     if not topk <= history + 1 <= model["max_position_embeddings"]:
         raise ValueError("decode history cannot support the requested Top-K or model context")
-    sources = sorted({source_layer(model, layer) for layer in layers})
+    layer_plan = layer_plan or checkpoint_layers(model, layers)
+    sources = sorted({layer.index_source for layer in layer_plan.values()})
     records = []
     ids = []
     previous = None
@@ -28,8 +31,8 @@ def synthetic_decode_inputs(model, layers, history, attention_seed, router_seed,
         records.append(["attention", 0, 0, layer, 0, chosen])
         previous = chosen
     routes = {}
-    for layer in layers:
-        if layer < model["first_k_dense_replace"]:
+    for layer, spec in layer_plan.items():
+        if spec.ffn != MOE_FFN:
             continue
         chosen = uniform_ids(router_seed, "router", 0, 0, layer, 0,
                              0, model["n_routed_experts"], model["num_experts_per_tok"])
@@ -353,12 +356,27 @@ def read_routes(path, model, layers, first_row, queries):
     return result, meta
 
 
-def assemble(model, trace, routes, layers, row, queries, layout, index_layout, tier, sms):
-    if not layers or layers != list(range(layers[0], layers[-1]+1)):
-        raise ValueError("Select a contiguous layer interval")
-    if source_layer(model, layers[0]) != layers[0]:
-        raise ValueError("Start at the full indexer layer for the first group")
-    _, window = trace.selection(model, layers[0], row, queries)
+def checkpoint_layers(model, layers):
+    return {
+        layer: DecoderLayer(
+            layer, source_layer(model, layer),
+            DENSE_FFN if layer < model["first_k_dense_replace"] else MOE_FFN,
+            ATTENTION_SPLITS,
+        )
+        for layer in layers
+    }
+
+
+def assemble(model, trace, routes, layers, row, queries, layout, index_layout, tier, sms,
+             *, layer_plan=None):
+    if layer_plan is None:
+        if not layers or layers != list(range(layers[0], layers[-1]+1)):
+            raise ValueError("Select a contiguous layer interval")
+        layer_plan = checkpoint_layers(model, layers)
+    first = next(iter(layer_plan.values()))
+    if first.index_source != first.number:
+        raise ValueError("Start at a layer that computes its index")
+    _, window = trace.selection(model, first.number, row, queries, index_source=first.number)
     positions = trace.positions[window].tolist()
     if positions != list(range(positions[0], positions[0]+queries)):
         raise ValueError("KV staging requires consecutive query positions")
@@ -374,20 +392,27 @@ def assemble(model, trace, routes, layers, row, queries, layout, index_layout, t
     program.tensor("rope_table", trace.metadata["context_length"], model["qk_rope_head_dim"],
                    external=True)
     x = "hidden_input"
-    indices = static_ids = None
-    for layer in layers:
-        attn = parameters(model, trace, layer, row, queries, layout, ATTENTION_SPLITS, 32, 2, sms)
+    selections = {}
+    for layer, spec in layer_plan.items():
+        attn = parameters(model, trace, layer, row, queries, layout, spec.splits, 32, 2, sms,
+                          index_source=spec.index_source)
         block = GlmBlock(program, model, layer, attn, positions, tier, layout, sms)
         attention_in = block.norm("input_norm", x, h)
         q_a, q, staged = block.project_mla(attention_in)
-        if source_layer(model, layer) == layer:
-            idx = indexer_parameters(model, trace, layer, row, queries, index_layout, 256, 1024)
+        if spec.index_source == layer:
+            idx = indexer_parameters(model, trace, layer, row, queries, index_layout, 256, 1024,
+                                     index_source=layer)
             indices = block.indexer(attention_in, q_a, idx)
             static_ids = program.parameter(f"L{layer}_SELECTION", "index_list", attn["IDS"])
+            selections[layer] = indices, static_ids
+        indices, static_ids = selections[spec.index_source]
         y = block.residual("attention_residual", x, block.attend(q, staged, indices, static_ids))
+        if spec.ffn is None:
+            x = y
+            continue
         ffn_in = block.norm("post_norm", y, h)
-        ffn = (block.dense_ffn("dense", ffn_in, model["intermediate_size"])
-               if layer < model["first_k_dense_replace"] else block.moe(ffn_in, routes[layer]))
+        ffn = (block.dense_ffn("dense", ffn_in, spec.intermediate_size or model["intermediate_size"])
+               if spec.ffn == DENSE_FFN else block.moe(ffn_in, routes[layer]))
         x = block.residual("output", y, ffn)
     return program, x
 

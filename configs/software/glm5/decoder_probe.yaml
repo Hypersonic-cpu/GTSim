@@ -1,0 +1,27 @@
+version: 1
+builder: decoder.pre_norm_residual
+parameters:
+  model: configs/software/glm5/decoder_probe_model.json
+  layout: bf16
+  index_layout: bf16
+  sms: 132
+  selector_cost: {scans: 2, refinement: 0}
+layers:
+  - id: l0
+    attention:
+      implementation: dsa_mla.split_kv
+      parameters: {splits: 2}
+    ffn:
+      implementation: dense_swiglu.gemm_chain
+  - id: l1
+    attention:
+      implementation: dsa_mla.split_kv
+      parameters: {splits: 2}
+      inputs: {indices: l0.attention.indices}
+    ffn:
+      implementation: moe_swiglu.grouped_gemm
+  - id: l2
+    attention:
+      implementation: dsa_mla.split_kv
+      parameters: {splits: 2}
+      inputs: {indices: l0.attention.indices}
