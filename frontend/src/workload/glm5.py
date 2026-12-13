@@ -1,6 +1,7 @@
 """Generate one ordered GLM-5.2 prefill-window workload for the persistent runner."""
 
 import json
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -14,10 +15,12 @@ ATTENTION_SPLITS = 8
 
 def synthetic_decode_inputs(model, layers, history, attention_seed, router_seed,
                             radix_scans, refinement, *, layer_overlap=None,
-                            layer_plan=None):
+                            layer_plan=None, request=0, step=0, capacity=None):
     """Inputs for one decode step of one request, with explicit selector cost."""
     topk = model["index_topk"]
-    if not topk <= history + 1 <= model["max_position_embeddings"]:
+    if capacity is None:
+        capacity = history + 1
+    if not topk <= history + 1 <= capacity <= model["max_position_embeddings"]:
         raise ValueError("decode history cannot support the requested Top-K or model context")
     layer_plan = layer_plan or checkpoint_layers(model, layers)
     sources = sorted({layer.index_source for layer in layer_plan.values()})
@@ -25,22 +28,22 @@ def synthetic_decode_inputs(model, layers, history, attention_seed, router_seed,
     ids = []
     previous = None
     for layer in sources:
-        chosen = uniform_ids(attention_seed, "attention", 0, 0, layer, 0,
+        chosen = uniform_ids(attention_seed, "attention", request, step, layer, 0,
                              0, history + 1, topk, previous=previous, overlap=layer_overlap)
         ids.append([chosen])
-        records.append(["attention", 0, 0, layer, 0, chosen])
+        records.append(["attention", request, step, layer, 0, chosen])
         previous = chosen
     routes = {}
     for layer, spec in layer_plan.items():
         if spec.ffn != MOE_FFN:
             continue
-        chosen = uniform_ids(router_seed, "router", 0, 0, layer, 0,
+        chosen = uniform_ids(router_seed, "router", request, step, layer, 0,
                              0, model["n_routed_experts"], model["num_experts_per_tok"])
         routes[layer] = np.array([chosen], dtype=np.int32)
-        records.append(["router", 0, 0, layer, 0, chosen])
+        records.append(["router", request, step, layer, 0, chosen])
     shape = (len(sources), 1)
     trace = SelectionTrace(
-        {"context_length": history + 1, "inference_stage": "decode"},
+        {"context_length": capacity, "inference_stage": "decode"},
         np.array(sources, dtype=np.int32),
         np.array([history], dtype=np.int32),
         np.array(ids, dtype=np.int32),
@@ -49,7 +52,7 @@ def synthetic_decode_inputs(model, layers, history, attention_seed, router_seed,
         np.full(shape, radix_scans, dtype=np.int32),
         np.full(shape, refinement, dtype=np.int32),
     )
-    return trace, routes, selection_digest(records)
+    return trace, routes, records
 
 
 class Program:
@@ -65,14 +68,17 @@ class Program:
         return "%" + name
 
     def tensor(self, name, rows, cols, dtype="bf16", tier="HBM", external=False,
-               role="activations"):
-        if name in self.tensors:
-            raise ValueError(f"Duplicate tensor: {name}")
+               role="activations", shared=False):
         qualifiers = " external readonly" if external else ""
-        self.tensors[name] = (
+        definition = (
             f"  prog.tensor @{name} : tensor<{rows}x{cols}x{dtype}>"
             f" storage<{tier}>{qualifiers}"
         )
+        if name in self.tensors and (
+            not shared or self.tensors[name] != definition or self.roles[name] != role
+        ):
+            raise ValueError(f"Duplicate or inconsistent tensor: {name}")
+        self.tensors[name] = definition
         self.roles[name] = role
 
     def launch(self, name, op, inputs, outputs, implementation=None, **attrs):
@@ -102,8 +108,21 @@ class Program:
         return {name: value for name, (_, value) in self.parameters.items()}
 
 
+@dataclass(frozen=True)
+class DecodeInvocation:
+    request: int
+    step: int
+    history: int
+    steps: int
+
+    @property
+    def prefix(self):
+        return f"s{self.step}_r{self.request}_"
+
+
 class GlmBlock:
-    def __init__(self, program, model, layer, attention, positions, tier, layout, sms):
+    def __init__(self, program, model, layer, attention, positions, tier, layout, sms,
+                 invocation=None):
         self.p = program
         self.model = model
         self.a = attention
@@ -119,9 +138,22 @@ class GlmBlock:
         self.rope = model["qk_rope_head_dim"]
         self.nope = model["qk_nope_head_dim"]
         self.eps = model["rms_norm_eps"]
+        self.invocation = invocation
+        self.prefix = invocation.prefix if invocation is not None else ""
+        self.stage_start = invocation.history if invocation is not None else positions[0]
+        self.staged_rows = invocation.steps if invocation is not None else self.b
+        self.history_rows = invocation.history if invocation is not None else attention["CONTEXT"]
 
     def name(self, label):
-        return f"l{self.layer}_{label}"
+        return f"{self.prefix}l{self.layer}_{label}"
+
+    def parameter_name(self, label):
+        return f"{self.prefix}L{self.layer}_{label}"
+
+    def state_name(self, label):
+        if self.invocation is None:
+            return self.name(label)
+        return f"r{self.invocation.request}_l{self.layer}_{label}"
 
     def add(self, label, op, inputs, outputs, **attrs):
         self.p.launch(self.name(label), op, inputs, outputs, NUM_SMS=self.sms, **attrs)
@@ -133,7 +165,10 @@ class GlmBlock:
 
     def external(self, label, rows, cols, dtype="bf16", tier="HBM", role="weights"):
         name = self.name(label)
-        self.p.tensor(name, rows, cols, dtype=dtype, tier=tier, external=True, role=role)
+        if self.invocation is not None:
+            name = f"l{self.layer}_{label}" if role == "weights" else self.state_name(label)
+        self.p.tensor(name, rows, cols, dtype=dtype, tier=tier, external=True, role=role,
+                      shared=self.invocation is not None)
         return name
 
     def gemm(self, label, x, rows, k, n):
@@ -170,7 +205,8 @@ class GlmBlock:
         rope = self.temp(f"{label}_rope", self.b*heads, self.rope)
         self.add(label, "rotary_split", [x, "rope_table"], [left, rope],
                  B=self.b, HEADS=heads, PLAIN=plain, ROTARY=self.rope,
-                 CONTEXT=self.a["CONTEXT"], ROTARY_FIRST=int(first), POSITIONS="%POSITIONS")
+                 CONTEXT=self.a["CONTEXT"], ROTARY_FIRST=int(first),
+                 POSITIONS=f"%{self.prefix}POSITIONS")
         return left, rope
 
     def join(self, label, a, left, b, right, rows):
@@ -179,9 +215,13 @@ class GlmBlock:
         return output
 
     def append(self, label, x, width, size, quant_channels, scale_groups, role):
-        staged = self.temp(label, self.b, size//4, "int32", role=role)
+        staged = self.state_name(label)
+        self.p.tensor(staged, self.staged_rows, size//4, "int32", role=role,
+                      shared=self.invocation is not None)
+        offset = self.invocation.step if self.invocation is not None else 0
         self.add(label, "mla_kv_append", [x], [staged], ROWS=self.b, WIDTH=width,
-                 ENTRY_BYTES=size, QUANT_CHANNELS=quant_channels, SCALE_GROUPS=scale_groups)
+                 ENTRY_BYTES=size, QUANT_CHANNELS=quant_channels, SCALE_GROUPS=scale_groups,
+                 CAPACITY=self.staged_rows, ROW_OFFSET=offset)
         return staged
 
     def project_mla(self, x):
@@ -226,15 +266,16 @@ class GlmBlock:
                              "index_key_append")
         weights = self.gemm("index_weights", x, self.b, self.h, heads)
         context = self.a["CONTEXT"]
-        history = self.external("index_history", context, cfg["INDEX_BYTES"]//4,
+        history = self.external("index_history", self.history_rows, cfg["INDEX_BYTES"]//4,
                                 "int32", self.tier, "index_key_history")
         score = self.temp("index_scores", self.b, context, "fp32")
         indices = self.temp("indices", self.b, self.a["TOPK"], "int32")
         attr = {key: cfg[key] for key in ("INDEX_HEADS", "INDEX_DIM", "INDEX_BYTES", "SCORE_TILE")}
         for key in ("STARTS", "ENDS", "SCANS", "REFINE"):
-            attr[key] = self.p.parameter(f"L{self.layer}_{key}", "index_list", cfg[key])
+            attr[key] = self.p.parameter(self.parameter_name(key), "index_list", cfg[key])
         self.add("index_score", "dsa_index_score", [q, history, weights, staged], [score],
-                 QUERIES=self.b, CONTEXT=context, STAGE_START=self.positions[0],
+                 QUERIES=self.b, CONTEXT=context, STAGE_START=self.stage_start,
+                 HISTORY_ROWS=self.history_rows, STAGED_ROWS=self.staged_rows,
                  **{k: v for k, v in attr.items() if k not in ("SCANS", "REFINE")})
         self.add("index_topk", "dsa_topk", [score], [indices], QUERIES=self.b,
                  CONTEXT=context, TOPK=self.a["TOPK"], SCAN_TILE=cfg["SCAN_TILE"],
@@ -243,13 +284,14 @@ class GlmBlock:
 
     def attend(self, q, staged, indices, static_ids):
         a = self.a
-        history = self.external("kv_history", a["CONTEXT"], a["ENTRY_BYTES"]//4,
+        history = self.external("kv_history", self.history_rows, a["ENTRY_BYTES"]//4,
                                 "int32", self.tier, "main_kv_history")
         prows = self.b*self.hq*a["S"]
         partial = self.temp("partial", prows, self.latent, "fp32")
         lse = self.temp("lse", prows, 1, "fp32")
         self.add("sparse_mla", "sparse_mla", [q, history, indices, staged], [partial, lse],
-                 STAGE_START=self.positions[0], IDS=static_ids,
+                 STAGE_START=self.stage_start, HISTORY_ROWS=self.history_rows,
+                 STAGED_ROWS=self.staged_rows, IDS=static_ids,
                  **{key: value for key, value in a.items() if key not in ("IDS", "NUM_SMS")})
         combined = self.temp("combined", self.b, self.hq*self.latent)
         self.add("combine", "fa3_gqa_combine", [partial, lse], [combined],
@@ -282,7 +324,7 @@ class GlmBlock:
         width = self.model["moe_intermediate_size"]
         rows = self.b*topk
         labels = assignments.ravel().tolist()
-        ids = self.p.parameter(f"L{self.layer}_ROUTE_IDS", "index_list", labels)
+        ids = self.p.parameter(self.parameter_name("ROUTE_IDS"), "index_list", labels)
         logits = self.gemm("router_logits", x, self.b, self.h, experts)
         correct = self.external("router_correction", 1, experts, "fp32")
         selected = self.temp("expert_ids", self.b, topk, "int32")
@@ -311,7 +353,7 @@ class GlmBlock:
             inverse = [0]*rows
             for r, slot in enumerate(order):
                 inverse[slot] = r
-            amap = cmap = self.p.parameter(f"L{self.layer}_SORT_MAP", "index_list", inverse)
+            amap = cmap = self.p.parameter(self.parameter_name("SORT_MAP"), "index_list", inverse)
             reduce_op = "weighted_grouped"
             reduce_inputs = [probabilities, expert_slots]
             arows = rows
@@ -381,29 +423,48 @@ def assemble(model, trace, routes, layers, row, queries, layout, index_layout, t
     if positions != list(range(positions[0], positions[0]+queries)):
         raise ValueError("KV staging requires consecutive query positions")
     phase = trace.metadata["inference_stage"]
-    program = Program("glm5_decode" if phase == "decode" else "glm5_prefill_window")
-    h, hq, topk = (model[key] for key in ("hidden_size", "num_attention_heads", "num_experts_per_tok"))
-    program.parameter("POSITIONS", "index_list", positions)
+    program = decoder_program(
+        model, "glm5_decode" if phase == "decode" else "glm5_prefill_window",
+        queries, trace.metadata["context_length"],
+    )
+    output = append_invocation(
+        program, model, trace, routes, layer_plan, row, positions, layout, index_layout,
+        tier, sms,
+    )
+    return program, output
+
+
+def decoder_program(model, name, queries, context):
+    program = Program(name)
+    hq, topk = (model[key] for key in ("num_attention_heads", "num_experts_per_tok"))
     program.parameter("HEAD_IDS", "index_list", list(range(hq))*queries)
     program.parameter("HEAD_ROWS_MAP", "index_list", list(range(queries*hq)))
     program.parameter("ROUTE_SLOTS", "index_list", list(range(queries*topk)))
     program.parameter("TOKEN_MAP", "index_list", [i//topk for i in range(queries*topk)])
-    program.tensor("hidden_input", queries, h, external=True)
-    program.tensor("rope_table", trace.metadata["context_length"], model["qk_rope_head_dim"],
-                   external=True)
-    x = "hidden_input"
+    program.tensor("rope_table", context, model["qk_rope_head_dim"], external=True)
+    return program
+
+
+def append_invocation(program, model, trace, routes, layer_plan, row, positions, layout,
+                      index_layout, tier, sms, invocation=None):
+    prefix = invocation.prefix if invocation is not None else ""
+    queries = len(positions)
+    h = model["hidden_size"]
+    program.parameter(f"{prefix}POSITIONS", "index_list", positions)
+    x = f"{prefix}hidden_input"
+    program.tensor(x, queries, h, external=True)
     selections = {}
     for layer, spec in layer_plan.items():
         attn = parameters(model, trace, layer, row, queries, layout, spec.splits, 32, 2, sms,
                           index_source=spec.index_source)
-        block = GlmBlock(program, model, layer, attn, positions, tier, layout, sms)
+        block = GlmBlock(program, model, layer, attn, positions, tier, layout, sms, invocation)
         attention_in = block.norm("input_norm", x, h)
         q_a, q, staged = block.project_mla(attention_in)
         if spec.index_source == layer:
             idx = indexer_parameters(model, trace, layer, row, queries, index_layout, 256, 1024,
                                      index_source=layer)
             indices = block.indexer(attention_in, q_a, idx)
-            static_ids = program.parameter(f"L{layer}_SELECTION", "index_list", attn["IDS"])
+            static_ids = program.parameter(block.parameter_name("SELECTION"), "index_list", attn["IDS"])
             selections[layer] = indices, static_ids
         indices, static_ids = selections[spec.index_source]
         y = block.residual("attention_residual", x, block.attend(q, staged, indices, static_ids))
@@ -414,7 +475,39 @@ def assemble(model, trace, routes, layers, row, queries, layout, index_layout, t
         ffn = (block.dense_ffn("dense", ffn_in, spec.intermediate_size or model["intermediate_size"])
                if spec.ffn == DENSE_FFN else block.moe(ffn_in, routes[layer]))
         x = block.residual("output", y, ffn)
-    return program, x
+    return x
+
+
+def assemble_decode(model, layer_plan, layout, index_layout, sms, *, history, requests,
+                    steps, attention_seed, router_seed, radix_scans, refinement,
+                    layer_overlap=None):
+    layers = list(layer_plan)
+    if not layers or layer_plan[layers[0]].index_source != layers[0]:
+        raise ValueError("Start at a layer that computes its index")
+    context = history + steps
+    program = decoder_program(model, "glm5_decode", 1, context)
+    records = []
+    read_contexts = {}
+    for step in range(steps):
+        for request in range(requests):
+            invocation = DecodeInvocation(request, step, history, steps)
+            position = history + step
+            trace, routes, selected = synthetic_decode_inputs(
+                model, layers, position, attention_seed, router_seed, radix_scans,
+                refinement, layer_overlap=layer_overlap, layer_plan=layer_plan,
+                request=request, step=step, capacity=context,
+            )
+            records.extend(selected)
+            output = append_invocation(
+                program, model, trace, routes, layer_plan, 0, [position], layout,
+                index_layout, "HBM", sms, invocation,
+            )
+            for layer in layers:
+                read_contexts[f"{invocation.prefix}l{layer}_sparse_mla"] = (
+                    step, len(read_contexts),
+                )
+    return program, output, selection_digest(records), read_contexts
+
 
 
 def build(model, trace, routes, layers, row, queries, layout, index_layout, tier, sms):

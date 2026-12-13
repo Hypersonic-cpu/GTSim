@@ -75,9 +75,12 @@ def trace_window(options, inputs):
 
 
 def synthetic_decode(options, inputs, execution, layer_specs=None):
-    from workload.glm5 import assemble, synthetic_decode_inputs
+    from workload.glm5 import (
+        assemble, assemble_decode, checkpoint_layers, synthetic_decode_inputs,
+    )
     from workload.glm5_trace import load_model, sha256
     from workload.layers import decoder_layers
+    from workload.selection import selection_digest
 
     options = mapping(options, "software.parameters", {
         "model", "first_layer", "layers", "layout", "index_layout", "sms",
@@ -86,10 +89,9 @@ def synthetic_decode(options, inputs, execution, layer_specs=None):
     execution = mapping(execution, "execution", {
         "phase", "batch_size", "initial_context_length", "steps",
     })
-    if (execution.get("phase"), execution.get("batch_size"), execution.get("steps")) != (
-        "decode", 1, 1
-    ):
-        raise ValueError("glm5.synthetic_decode supports one request and one decode step")
+    if execution.get("phase") != "decode":
+        raise ValueError("synthetic decoder requires execution.phase: decode")
+    requests, steps = execution["batch_size"], execution["steps"]
     inputs = mapping(inputs, "inputs", {"attention_selection", "expert_routing"})
     attention = mapping(inputs["attention_selection"], "attention_selection", {
         "provider", "distribution", "seed", "layer_overlap",
@@ -121,30 +123,43 @@ def synthetic_decode(options, inputs, execution, layer_specs=None):
     sms = options["sms"]
     history = execution["initial_context_length"]
     scans, refinement = selector["scans"], selector["refinement"]
-    if (any(type(n) is not int for n in (sms, history, scans, refinement))
-        or min(history, refinement) < 0 or min(sms, scans) < 1):
+    if (any(type(n) is not int for n in (sms, history, scans, refinement, requests, steps))
+        or refinement < 0 or min(sms, history, scans, requests, steps) < 1):
         raise ValueError("invalid synthetic decode geometry or selector cost")
     overlap = attention.get("layer_overlap")
     if overlap is not None and (
         type(overlap) is not int or not 0 <= overlap <= model["index_topk"]
     ):
         raise ValueError("layer_overlap must count IDs between zero and Top-K")
-    trace, routes, digest = synthetic_decode_inputs(
-        model, layers, history, attention["seed"], routing["seed"], scans, refinement,
-        layer_overlap=overlap, layer_plan=layer_plan,
-    )
-    program, output = assemble(
-        model, trace, routes, layers, 0, 1, options["layout"],
-        options.get("index_layout", "fp8"), "HBM", sms, layer_plan=layer_plan,
-    )
+    layout, index_layout = options["layout"], options.get("index_layout", "fp8")
+    contexts = {}
+    if requests == steps == 1:
+        trace, routes, selected = synthetic_decode_inputs(
+            model, layers, history, attention["seed"], routing["seed"], scans, refinement,
+            layer_overlap=overlap, layer_plan=layer_plan,
+        )
+        program, output = assemble(
+            model, trace, routes, layers, 0, 1, layout, index_layout, "HBM", sms,
+            layer_plan=layer_plan,
+        )
+        digest = selection_digest(selected)
+    else:
+        program, output, digest, contexts = assemble_decode(
+            model, layer_plan or checkpoint_layers(model, layers), layout, index_layout, sms,
+            history=history, requests=requests, steps=steps, attention_seed=attention["seed"],
+            router_seed=routing["seed"], radix_scans=scans, refinement=refinement,
+            layer_overlap=overlap,
+        )
     params = program.bindings()
     return program.render(output), params, program.roles, {
         "phase": "decode",
         "model_sha256": sha256(model_path),
         "layers": layers,
-        "positions": params["POSITIONS"],
+        "positions": list(range(history, history + steps)),
         "selection_sha256": digest,
         "selector_cost": selector,
+        "requests": requests,
+        "hbf_read_contexts": contexts,
     }
 
 
@@ -252,7 +267,7 @@ def main():
         command.append("--compile-only")
     if "layers" in workload:
         context_file = args.out / "hbf_read_contexts.json"
-        write_json(context_file, {
+        write_json(context_file, workload.get("hbf_read_contexts") or {
             f"l{layer}_sparse_mla": [0, scope]
             for scope, layer in enumerate(workload["layers"])
         })

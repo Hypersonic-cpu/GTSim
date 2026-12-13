@@ -1,13 +1,16 @@
 flow.kernel @mla_kv_append_flow schedule<explicit> target<sm90> origin<@mla_kv_append> inputs[@Input] outputs[@Staged] {
   static.param %ROWS : index
+  static.param %CAPACITY : index
+  static.param %ROW_OFFSET : index
   static.param %WIDTH : index
   static.param %ENTRY_BYTES : index
   static.param %QUANT_CHANNELS : index
   static.param %SCALE_GROUPS : index
   static.param %NUM_SMS : index
   static.let %ENTRY_WORDS = floordiv(%ENTRY_BYTES,4)
+  static.require <%ROW_OFFSET >= 0, %ROW_OFFSET + %ROWS <= %CAPACITY>
   flow.tensor @Input : tensor<ROWSxWIDTHxbf16, row_major>
-  flow.tensor @Staged : tensor<ROWSxENTRY_WORDSxint32, row_major>
+  flow.tensor @Staged : tensor<CAPACITYxENTRY_WORDSxint32, row_major>
   flow.schedule_config tile(1x64x1) stages(1) warps(4) consumer_warps(1) producer_warp(0) warpgroup(4) matrix_tile(64x64x16)
   flow.loop @cta %cta = 0 to %ROWS step 1
   flow.loop @wave %wave = 0 to 1 step 1
@@ -24,7 +27,7 @@ flow.kernel @mla_kv_append_flow schedule<explicit> target<sm90> origin<@mla_kv_a
     %scales = flow.compute @scales opcode<reduce_max> reads[%row] after[@row.complete:data] : tensor<1xSCALE_GROUPSxfp32> work<1xQUANT_CHANNELS> static.if<%SCALE_GROUPS>
     %encode = flow.compute @encode opcode<simd.mul> reads[%row] after[@row.complete:data,@scales.complete:group_scales] : tensor<1xENTRY_WORDSxint32> work<1xQUANT_CHANNELS> static.if<%QUANT_CHANNELS>
   }
-  !append_done = flow.store_async @staged_out reads[%row] cast<int32> to @Staged[%cta,0]<1xENTRY_WORDS> by %producer after[@row.complete:data,@encode.complete:encoded] scope<epilogue>
+  !append_done = flow.store_async @staged_out reads[%row] cast<int32> to @Staged[%ROW_OFFSET+%cta,0]<1xENTRY_WORDS> by %producer after[@row.complete:data,@encode.complete:encoded] scope<epilogue>
 }
 mapping.program @mla_kv_append_mapping flow<@mla_kv_append_flow> target<sm90> placement<round_robin> {
   map.execute @producer capability<bulk_copy> -> @TMA

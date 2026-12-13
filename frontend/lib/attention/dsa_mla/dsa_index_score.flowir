@@ -2,6 +2,8 @@ flow.kernel @dsa_index_score_flow schedule<explicit> target<sm90> origin<@dsa_in
   static.param %QUERIES : index
   static.param %CONTEXT : index
   static.param %STAGE_START : index
+  static.param %HISTORY_ROWS : index
+  static.param %STAGED_ROWS : index
   static.param %INDEX_HEADS : index
   static.param %INDEX_DIM : index
   static.param %INDEX_BYTES : index
@@ -22,8 +24,8 @@ flow.kernel @dsa_index_score_flow schedule<explicit> target<sm90> origin<@dsa_in
   static.let %NEW = %VALID-%OLD
   static.let %LOCAL_HEADS = floordiv(%INDEX_HEADS,4)
   flow.tensor @IQ : tensor<IQ_ROWSxINDEX_DIMxbf16, row_major>
-  flow.tensor @Keys : tensor<CONTEXTxINDEX_WORDSxint32, row_major>
-  flow.tensor @NewKeys : tensor<QUERIESxINDEX_WORDSxint32, row_major>
+  flow.tensor @Keys : tensor<HISTORY_ROWSxINDEX_WORDSxint32, row_major>
+  flow.tensor @NewKeys : tensor<STAGED_ROWSxINDEX_WORDSxint32, row_major>
   flow.tensor @Head_weights : tensor<QUERIESxINDEX_HEADSxbf16, row_major>
   flow.tensor @Scores : tensor<QUERIESxCONTEXTxfp32, row_major>
   flow.schedule_config tile(%INDEX_HEADSx%SCORE_TILEx%INDEX_DIM) stages(1) warps(8) consumer_warps(4) producer_warp(4) warpgroup(4) matrix_tile(64x64x16)

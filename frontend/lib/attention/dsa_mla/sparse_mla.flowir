@@ -2,6 +2,8 @@ flow.kernel @sparse_mla_flow schedule<explicit> target<sm90> origin<@sparse_mla>
   static.param %QUERIES : index
   static.param %CONTEXT : index
   static.param %STAGE_START : index
+  static.param %HISTORY_ROWS : index
+  static.param %STAGED_ROWS : index
   static.param %HQ : index
   static.param %KV_RANK : index
   static.param %ROPE : index
@@ -31,8 +33,8 @@ flow.kernel @sparse_mla_flow schedule<explicit> target<sm90> origin<@sparse_mla>
   static.let %KV_STAGE_BYTES = %TILE*max(%ENTRY_BYTES,%QK*2)
   static.require <%TOPK divisible_by %S*%TILE, len(%IDS)==%QUERIES*%TOPK, %ENTRY_BYTES divisible_by 4, %HQ divisible_by 4, %TILE divisible_by 16>
   flow.tensor @Q : tensor<QROWSxQKxbf16, row_major>
-  flow.tensor @KV : tensor<CONTEXTxENTRY_WORDSxint32, row_major>
-  flow.tensor @NewKV : tensor<QUERIESxENTRY_WORDSxint32, row_major>
+  flow.tensor @KV : tensor<HISTORY_ROWSxENTRY_WORDSxint32, row_major>
+  flow.tensor @NewKV : tensor<STAGED_ROWSxENTRY_WORDSxint32, row_major>
   flow.tensor @Indices : tensor<QUERIESxTOPKxint32, row_major>
   flow.tensor @Partial : tensor<PART_ROWSxKV_RANKxfp32, row_major>
   flow.tensor @LSE : tensor<PART_ROWSx1xfp32, row_major>
