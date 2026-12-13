@@ -1,4 +1,4 @@
-flow.kernel @mla_kv_append_flow schedule<explicit> target<sm90> {
+flow.kernel @mla_kv_append_flow schedule<explicit> target<sm90> origin<@mla_kv_append> inputs[@Input] outputs[@Staged] {
   static.param %ROWS : index
   static.param %WIDTH : index
   static.param %ENTRY_BYTES : index
@@ -21,8 +21,8 @@ flow.kernel @mla_kv_append_flow schedule<explicit> target<sm90> {
   }
   flow.pipeline @pack %k = 0 to 1 step 1 depth(1) generation_counts_per_wave[1] {
     %row, !row_ready = flow.load_async @row @Input[%cta,0]<1xWIDTH> by %producer : tensor<1xWIDTHxbf16>
-    %scales = flow.reduction @scales implements<@scales> reads[%row] after[@row.complete:data] : tensor<1xSCALE_GROUPSxfp32> work<1xQUANT_CHANNELS> static.if<%SCALE_GROUPS>
-    %encode = flow.arithmetic @encode implements<@encode> reads[%row] after[@row.complete:data,@scales.complete:group_scales] : tensor<1xENTRY_WORDSxint32> work<1xQUANT_CHANNELS> static.if<%QUANT_CHANNELS>
+    %scales = flow.compute @scales opcode<reduce_max> reads[%row] after[@row.complete:data] : tensor<1xSCALE_GROUPSxfp32> work<1xQUANT_CHANNELS> static.if<%SCALE_GROUPS>
+    %encode = flow.compute @encode opcode<simd.mul> reads[%row] after[@row.complete:data,@scales.complete:group_scales] : tensor<1xENTRY_WORDSxint32> work<1xQUANT_CHANNELS> static.if<%QUANT_CHANNELS>
   }
   !append_done = flow.store_async @staged_out reads[%row] cast<int32> to @Staged[%cta,0]<1xENTRY_WORDS> by %producer after[@row.complete:data,@encode.complete:encoded] scope<epilogue>
 }

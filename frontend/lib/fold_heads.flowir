@@ -1,4 +1,4 @@
-flow.kernel @fold_heads_flow schedule<explicit> target<sm90> {
+flow.kernel @fold_heads_flow schedule<explicit> target<sm90> origin<@fold_heads> inputs[@Input] outputs[@Packed] {
   static.param %B : index
   static.param %HEADS : index
   static.param %HEAD_WIDTH : index

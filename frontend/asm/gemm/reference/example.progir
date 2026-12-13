@@ -7,7 +7,7 @@ prog.program @gemm_reference_example {
   prog.tensor @C : tensor<%Mx%Nxfp16> storage<HBM>
   prog.stream @compute ordered {
     %C, !e0 = prog.launch @gemm0
-        callee<@gemm_reference> implementation<@gemm_reference_flow>
+        implementation<@gemm_reference_flow>
         inputs[@A, @B] outputs[@C]
         attrs{M=%M, N=%N, K=%K}
     prog.synchronize @compute after[!e0]

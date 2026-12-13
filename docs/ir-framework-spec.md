@@ -1,5 +1,8 @@
 # Layered IR wire contracts (v0.1)
 
+This document describes the historical JSON interchange. See the
+[frontend README](../frontend/README.md) for the current compiler and runtime.
+
 The design narrative is [the serving IR spec](serving-ir/llm_serving_ir_design_v0_2.md).
 This document records the implemented interchange. JSON is authoritative;
 inspection text is deterministic and intentionally has no parser.

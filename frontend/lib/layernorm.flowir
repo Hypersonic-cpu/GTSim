@@ -1,4 +1,4 @@
-flow.kernel @layernorm_flow schedule<explicit> target<sm90> {
+flow.kernel @layernorm_flow schedule<explicit> target<sm90> origin<@layernorm> inputs[@X, @Weight, @Bias] outputs[@Output] {
   static.param %ROWS : index
   static.param %WIDTH : index
   static.param %NUM_SMS : index
@@ -17,19 +17,19 @@ flow.kernel @layernorm_flow schedule<explicit> target<sm90> {
     %x, !x_ready = flow.load_async @x @X[%cta, 0]<1xWIDTH> by %producer : tensor<1xWIDTHxbf16> scope<pipeline>
     %weight, !weight_ready = flow.load_async @weight @Weight[0, 0]<1xWIDTH> by %producer : tensor<1xWIDTHxbf16> scope<pipeline>
     %bias, !bias_ready = flow.load_async @bias @Bias[0,0]<1xWIDTH> by %producer : tensor<1xWIDTHxbf16>
-    %x_fp32 = flow.arithmetic @x_fp32 implements<@x_fp32> reads[%x] after[@x.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
-    %sum_x = flow.reduction @sum_x implements<@sum_x> reads[%x_fp32] after[@x_fp32.complete:data] : tensor<1x1xfp32> work<1xWIDTH>
-    %center = flow.arithmetic @center implements<@center> reads[%x_fp32,%sum_x] after[@x_fp32.complete:data,@sum_x.complete:data] : tensor<1xWIDTHxfp32> static.args<divisor=%WIDTH>
-    %square = flow.arithmetic @square implements<@square> reads[%center] after[@center.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
-    %sum_square = flow.reduction @sum_square implements<@sum_square> reads[%square] after[@square.complete:data] : tensor<1x1xfp32> scope<pipeline> work<1xWIDTH>
-    %mean = flow.arithmetic @mean implements<@mean> reads[%sum_square] after[@sum_square.complete:data] : tensor<1x1xfp32> scope<pipeline> static.args<divisor=%WIDTH>
-    %mean_eps = flow.arithmetic @mean_eps implements<@mean_eps> reads[%mean] after[@mean.complete:data] : tensor<1x1xfp32> scope<pipeline> static.args<epsilon=%EPS>
-    %inv_rms = flow.special_function @inv_rms implements<@inv_rms> reads[%mean_eps] after[@mean_eps.complete:data] : tensor<1x1xfp32> scope<pipeline>
-    %normalized = flow.arithmetic @normalized implements<@normalized> reads[%center,%inv_rms] after[@center.complete:data,@inv_rms.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
-    %weight_fp32 = flow.arithmetic @weight_fp32 implements<@weight_fp32> reads[%weight] after[@weight.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
-    %scaled = flow.arithmetic @scaled implements<@scaled> reads[%normalized, %weight_fp32] after[@normalized.complete:data, @weight_fp32.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
-    %add_bias = flow.arithmetic @add_bias implements<@add_bias> reads[%scaled,%bias] after[@scaled.complete:data,@bias.complete:data] : tensor<1xWIDTHxfp32>
-    %cast = flow.arithmetic @cast implements<@cast> reads[%add_bias] after[@add_bias.complete:data] : tensor<1xWIDTHxbf16> scope<pipeline>
+    %x_fp32 = flow.compute @x_fp32 opcode<simd.cast> reads[%x] after[@x.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
+    %sum_x = flow.compute @sum_x opcode<reduce_sum> reads[%x_fp32] after[@x_fp32.complete:data] : tensor<1x1xfp32> work<1xWIDTH>
+    %center = flow.compute @center opcode<simd.add> reads[%x_fp32,%sum_x] after[@x_fp32.complete:data,@sum_x.complete:data] : tensor<1xWIDTHxfp32> static.args<divisor=%WIDTH>
+    %square = flow.compute @square opcode<simd.mul> reads[%center] after[@center.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
+    %sum_square = flow.compute @sum_square opcode<reduce_sum> reads[%square] after[@square.complete:data] : tensor<1x1xfp32> scope<pipeline> work<1xWIDTH>
+    %mean = flow.compute @mean opcode<sfu.divide> reads[%sum_square] after[@sum_square.complete:data] : tensor<1x1xfp32> scope<pipeline> static.args<divisor=%WIDTH>
+    %mean_eps = flow.compute @mean_eps opcode<simd.add> reads[%mean] after[@mean.complete:data] : tensor<1x1xfp32> scope<pipeline> static.args<epsilon=%EPS>
+    %inv_rms = flow.compute @inv_rms opcode<sfu.rsqrt> reads[%mean_eps] after[@mean_eps.complete:data] : tensor<1x1xfp32> scope<pipeline>
+    %normalized = flow.compute @normalized opcode<simd.mul> reads[%center,%inv_rms] after[@center.complete:data,@inv_rms.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
+    %weight_fp32 = flow.compute @weight_fp32 opcode<simd.cast> reads[%weight] after[@weight.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
+    %scaled = flow.compute @scaled opcode<simd.mul> reads[%normalized, %weight_fp32] after[@normalized.complete:data, @weight_fp32.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
+    %add_bias = flow.compute @add_bias opcode<simd.add> reads[%scaled,%bias] after[@scaled.complete:data,@bias.complete:data] : tensor<1xWIDTHxfp32>
+    %cast = flow.compute @cast opcode<simd.cast> reads[%add_bias] after[@add_bias.complete:data] : tensor<1xWIDTHxbf16> scope<pipeline>
   }
   !output_done = flow.store_async @output reads[%cast] cast<bf16> to @Output[%cta, 0]<1xWIDTH> by %producer after[@cast.complete:data] scope<epilogue>
 }

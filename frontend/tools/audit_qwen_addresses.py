@@ -13,7 +13,6 @@ def audit(parameters):
         compile_program(
             "frontend/asm/qwen3/one_block.progir",
             parameters,
-            list(lib.glob("*.algoir")),
             list(lib.glob("*.flowir")),
         )
     )

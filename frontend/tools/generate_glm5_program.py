@@ -40,7 +40,7 @@ class Program:
         implementation = implementation or f"{op}_flow"
         self.launches.append(
             f"    {out} = prog.launch @{name}\n"
-            f"        callee<@{op}> implementation<@{implementation}>\n"
+            f"        implementation<@{implementation}>\n"
             f"        inputs[{ins}] outputs[{outs}]\n"
             f"        attrs{{{attrs}}}"
         )

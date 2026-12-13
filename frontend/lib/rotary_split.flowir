@@ -1,4 +1,4 @@
-flow.kernel @rotary_split_flow schedule<explicit> target<sm90> {
+flow.kernel @rotary_split_flow schedule<explicit> target<sm90> origin<@rotary_split> inputs[@X, @RopeTable] outputs[@Plain, @Rotated] {
   static.param %B : index
   static.param %HEADS : index
   static.param %PLAIN : index
@@ -27,8 +27,8 @@ flow.kernel @rotary_split_flow schedule<explicit> target<sm90> {
     %plain, !plain_ready = flow.load_async @plain @X[%ROW,%PLAIN_AT]<1xPLAIN> by %producer : tensor<1xPLAINxbf16>
     %rope, !rope_ready = flow.load_async @rope @X[%ROW,%ROPE_AT]<1xROTARY> by %producer : tensor<1xROTARYxbf16>
     %angles, !angles_ready = flow.load_async @angles @RopeTable[%POSITIONS[%ROW],0]<1xROTARY> by %producer : tensor<1xROTARYxbf16>
-    %products = flow.arithmetic @products implements<@products> reads[%rope,%angles] after[@rope.complete:data,@angles.complete:data] : tensor<1xROTARYxfp32> work<2xROTARY>
-    %rotate = flow.arithmetic @rotate implements<@rotate> reads[%products] after[@products.complete:data] : tensor<1xROTARYxfp32>
+    %products = flow.compute @products opcode<simd.mul> reads[%rope,%angles] after[@rope.complete:data,@angles.complete:data] : tensor<1xROTARYxfp32> work<2xROTARY>
+    %rotate = flow.compute @rotate opcode<simd.add> reads[%products] after[@products.complete:data] : tensor<1xROTARYxfp32>
   }
   !plain_written = flow.store_async @plain_out reads[%plain] cast<bf16> to @Plain[%cta,0]<1xPLAIN> by %producer after[@plain.complete:data] scope<epilogue>
   !rotated_written = flow.store_async @rotated_out reads[%rotate] cast<bf16> to @Rotated[%cta,0]<1xROTARY> by %producer after[@rotate.complete:data] scope<epilogue>

@@ -175,7 +175,7 @@ def direct_output(region):
                     {b.id for b in region.buffers})
 
 
-def instantiate(source, algorithm, lib, model, candidate):
+def instantiate(source, lib, model, candidate):
     if (candidate.cta_order not in ("head", "split")
             or candidate.scores not in ("register", "HBM")
             or candidate.v_after not in ("independent", "producer_issue", "probability")
@@ -183,11 +183,7 @@ def instantiate(source, algorithm, lib, model, candidate):
             or min(candidate.k_slots, candidate.v_slots) < 1):
         raise ValueError("unsupported attention transformation")
     program = parse_file(source)
-    semantics = parse_file(algorithm)
     (launch,) = program.launches
-    if semantics.symbol != launch.callee or semantics.inputs != launch.inputs or semantics.outputs != launch.outputs:
-        raise ValueError("attention invocation and algorithm signatures differ")
-    ops = {op.id: op for op in semantics.operations}
     static = replace(program.static, arguments=bindings(model))
     root = bound_resolver(static, Resolver(EMPTY, {})).materialize_constants()
     workload = bind_data_types(program, root)
@@ -203,20 +199,18 @@ def instantiate(source, algorithm, lib, model, candidate):
         tensors["Partial"] = scratch("Partial", (batch * hq, dim))
         tensors["LSE"] = scratch("LSE", (batch * hq, 1))
 
-    def load(name, origin, params, inputs, outputs, prefix=""):
+    def load(name, params, inputs, outputs):
         base = parse_file(lib / name)
         (region,) = base.regions
         region = replace(
-            region, static=replace(base.static, arguments=bindings(params)), origin=origin,
+            region, static=replace(base.static, arguments=bindings(params)),
             tensors=tuple(tensors[t.id] for t in region.tensors),
-            ops=tuple(replace(op, math=ops[prefix + op.implements]) if op.implements else op
-                      for op in region.ops),
         )
         return specialize_attention(region, root, tensors, inputs, outputs, allow_unsplit=True)
 
     args = dict(model, R=candidate.heads, S=splits, TILE=candidate.tile,
                 STAGES=max(candidate.k_slots, candidate.v_slots))
-    online = load("fa3_gqa_decode_split.flowir", "fa3_gqa_decode_split", args,
+    online = load("fa3_gqa_decode_split.flowir", args,
                   launch.inputs, ("Partial", "LSE"))
     online = map_ctas(replace(online, tensors=online.tensors + (tensors["O"],)), candidate.cta_order)
     if candidate.scores == "HBM":
@@ -230,9 +224,9 @@ def instantiate(source, algorithm, lib, model, candidate):
     if splits == 1:
         del tensors["Partial"], tensors["LSE"]
     else:
-        combine = load("fa3_gqa_combine.flowir", "fa3_gqa_combine",
+        combine = load("fa3_gqa_combine.flowir",
                        dict(B=batch, HQ=hq, D=dim, NUM_SMS=model["NUM_SMS"], S=splits),
-                       ("Partial", "LSE"), launch.outputs, prefix="merge_")
+                       ("Partial", "LSE"), launch.outputs)
         combine = replace(combine, ops=tuple(
             replace(op, region=tile("O", "%cta", "0", 1, "D")) if op.id == "output" else op
             for op in combine.ops))

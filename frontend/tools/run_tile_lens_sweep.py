@@ -44,7 +44,7 @@ def program(source, tiling):
             continue
         for launch in group:
             source, count = re.subn(
-                rf"(prog\.launch @{launch}\s+callee<@\w+> implementation<@\w+_flow)>",
+                rf"(prog\.launch @{launch}\s+implementation<@\w+_flow)>",
                 rf"\g<1>_bn{bn}>",
                 source,
             )

@@ -74,123 +74,123 @@ prog.program @qwen3_moe_block {
   prog.tensor @Y : tensor<BxHxbf16> storage<HBM>
   prog.stream @compute ordered {
     %X_norm, !input_rmsnorm_done = prog.launch @input_rmsnorm
-        callee<@rmsnorm> implementation<@rmsnorm_flow>
+        implementation<@rmsnorm_flow>
         inputs[@X, @W_input_norm] outputs[@X_norm]
         attrs{ROWS=%B, WIDTH=%H, EPS=%EPS, NUM_SMS=%NUM_SMS}
     %QKV, !qkv_projection_done = prog.launch @qkv_projection
-        callee<@small_m_gemm> implementation<@small_m_gemm_flow>
+        implementation<@small_m_gemm_flow>
         inputs[@X_norm, @W_qkv] outputs[@QKV]
         attrs{M=%B, N=%QKVWIDTH, K=%H, NUM_SMS=%NUM_SMS}
     %Q, !q_norm_rope_done = prog.launch @q_norm_rope
-        callee<@norm_rope> implementation<@norm_rope_flow>
+        implementation<@norm_rope_flow>
         inputs[@QKV, @W_q_norm] outputs[@Q]
         attrs{B=%B, HEADS=%HQ, D=%D, INPUT_WIDTH=%QKVWIDTH, OFFSET=0, CONTEXTS=%CONTEXTS, THETA=%THETA, EPS=%EPS, NUM_SMS=%NUM_SMS}
     %K_new, !k_norm_rope_done = prog.launch @k_norm_rope
-        callee<@norm_rope> implementation<@norm_rope_flow>
+        implementation<@norm_rope_flow>
         inputs[@QKV, @W_k_norm] outputs[@K_new]
         attrs{B=%B, HEADS=%HKV, D=%D, INPUT_WIDTH=%QKVWIDTH, OFFSET=%QWIDTH, CONTEXTS=%CONTEXTS, THETA=%THETA, EPS=%EPS, NUM_SMS=%NUM_SMS}
     %V_new, !v_extract_done = prog.launch @v_extract
-        callee<@extract> implementation<@extract_flow>
+        implementation<@extract_flow>
         inputs[@QKV] outputs[@V_new]
         attrs{B=%B, HEADS=%HKV, D=%D, INPUT_WIDTH=%QKVWIDTH, OFFSET=%QWIDTH+%KVWIDTH, NUM_SMS=%NUM_SMS}
     %K_cache, %V_cache, !kv_cache_update_done = prog.launch @kv_cache_update
-        callee<@kv_append> implementation<@kv_append_flow>
+        implementation<@kv_append_flow>
         inputs[@K_new, @V_new] outputs[@K_cache, @V_cache]
         attrs{B=%B, KVH=%HKV, D=%D, CONTEXTS=%CONTEXTS, NUM_SMS=%NUM_SMS}
     static.if <%PACK_GQA> {
     %Partial, %LSE, !fa3_packed_split_done = prog.launch @fa3_packed_split
-        callee<@fa3_gqa_decode_split> implementation<@fa3_gqa_decode_split_flow>
+        implementation<@fa3_gqa_decode_split_flow>
         inputs[@Q, @K_cache, @V_cache] outputs[@Partial, @LSE]
         attrs{B=%B, HQ=%HQ, HKV=%HKV, D=%D, S=%S, R=%R, TILE=%TILE, STAGES=%STAGES, CONTEXTS=%CONTEXTS, NUM_SMS=%NUM_SMS}
     %Attention, !fa3_packed_combine_done = prog.launch @fa3_packed_combine
-        callee<@fa3_gqa_combine> implementation<@fa3_gqa_combine_flow>
+        implementation<@fa3_gqa_combine_flow>
         inputs[@Partial, @LSE] outputs[@Attention]
         attrs{B=%B, HQ=%HQ, D=%D, S=%S, NUM_SMS=%NUM_SMS}
     }
     static.elif <%S > 1> {
     %Partial, %LSE, !fa3_decode_split_done = prog.launch @fa3_decode_split
-        callee<@fa3_decode_split> implementation<@fa3_decode_split_flow>
+        implementation<@fa3_decode_split_flow>
         inputs[@Q, @K_cache, @V_cache] outputs[@Partial, @LSE]
         attrs{B=%B, HQ=%HQ, HKV=%HKV, D=%D, S=%S, TILE=%TILE, CONTEXTS=%CONTEXTS, NUM_SMS=%NUM_SMS}
     %Attention, !fa3_combine_done = prog.launch @fa3_combine
-        callee<@fa3_combine> implementation<@fa3_combine_flow>
+        implementation<@fa3_combine_flow>
         inputs[@Partial, @LSE] outputs[@Attention]
         attrs{B=%B, HQ=%HQ, D=%D, S=%S, NUM_SMS=%NUM_SMS}
     }
     static.else {
     %Attention, !fa3_decode_done = prog.launch @fa3_decode
-        callee<@fa3_decode> implementation<@fa3_decode_flow>
+        implementation<@fa3_decode_flow>
         inputs[@Q, @K_cache, @V_cache] outputs[@Attention]
         attrs{B=%B, HQ=%HQ, HKV=%HKV, D=%D, S=%S, TILE=%TILE, CONTEXTS=%CONTEXTS, NUM_SMS=%NUM_SMS}
     }
     %A_projected, !attention_output_projection_done = prog.launch @attention_output_projection
-        callee<@small_m_gemm> implementation<@small_m_gemm_flow>
+        implementation<@small_m_gemm_flow>
         inputs[@Attention, @W_o] outputs[@A_projected]
         attrs{M=%B, N=%H, K=%QWIDTH, NUM_SMS=%NUM_SMS}
     %Attention_residual, !attention_residual_add_done = prog.launch @attention_residual_add
-        callee<@residual_add> implementation<@residual_add_flow>
+        implementation<@residual_add_flow>
         inputs[@X, @A_projected] outputs[@Attention_residual]
         attrs{ROWS=%B, WIDTH=%H, NUM_SMS=%NUM_SMS}
     %Post_norm, !post_attention_rmsnorm_done = prog.launch @post_attention_rmsnorm
-        callee<@rmsnorm> implementation<@rmsnorm_flow>
+        implementation<@rmsnorm_flow>
         inputs[@Attention_residual, @W_post_norm] outputs[@Post_norm]
         attrs{ROWS=%B, WIDTH=%H, EPS=%EPS, NUM_SMS=%NUM_SMS}
     %Logits, !router_projection_done = prog.launch @router_projection
-        callee<@small_m_gemm> implementation<@small_m_gemm_flow>
+        implementation<@small_m_gemm_flow>
         inputs[@Post_norm, @W_router] outputs[@Logits]
         attrs{M=%B, N=%E, K=%H, NUM_SMS=%NUM_SMS}
     %Expert_IDs, %Probabilities, !router_softmax_topk_done = prog.launch @router_softmax_topk
-        callee<@router_topk> implementation<@router_topk_flow>
+        implementation<@router_topk_flow>
         inputs[@Logits] outputs[@Expert_IDs, @Probabilities]
         attrs{B=%B, E=%E, TK=%TK, NUM_SMS=%NUM_SMS}
     static.if <%B > 1> {
     %Counts, %Offsets, !expert_histogram_prefix_done = prog.launch @expert_histogram_prefix
-        callee<@expert_histogram> implementation<@expert_histogram_flow>
+        implementation<@expert_histogram_flow>
         inputs[@Expert_IDs] outputs[@Counts, @Offsets]
         attrs{B=%B, E=%E, TK=%TK, NUM_SMS=%NUM_SMS}
     %Sorted_X, %Assignments, %Sorted_probabilities, !expert_assignment_gather_done = prog.launch @expert_assignment_gather
-        callee<@expert_gather> implementation<@expert_gather_flow>
+        implementation<@expert_gather_flow>
         inputs[@Post_norm, @Expert_IDs, @Probabilities, @Offsets] outputs[@Sorted_X, @Assignments, @Sorted_probabilities]
         attrs{B=%B, H=%H, E=%E, TK=%TK, IDS=%ROUTE_IDS, NUM_SMS=%NUM_SMS}
     }
     static.if <%B == 1> {
     %Gate_up, !expert_gemm1_direct_done = prog.launch @expert_gemm1_direct
-        callee<@grouped_gemm> implementation<@grouped_gemm_flow>
+        implementation<@grouped_gemm_flow>
         inputs[@Post_norm, @W_gate_up] outputs[@Gate_up]
         attrs{M=%ASSIGNMENTS, N=%TWO_I, K=%H, E=%E, IDS=%ROUTE_IDS, A_MAP=%TOKEN_MAP, C_MAP=%SLOT_MAP, A_ROWS=%B, NUM_SMS=%NUM_SMS}
     }
     static.else {
     %Gate_up, !expert_gemm1_grouped_done = prog.launch @expert_gemm1_grouped
-        callee<@grouped_gemm> implementation<@grouped_gemm_flow>
+        implementation<@grouped_gemm_flow>
         inputs[@Sorted_X, @W_gate_up] outputs[@Gate_up]
         attrs{M=%ASSIGNMENTS, N=%TWO_I, K=%H, E=%E, IDS=%ROUTE_IDS, A_MAP=%SORT_MAP, C_MAP=%SORT_MAP, A_ROWS=%ASSIGNMENTS, NUM_SMS=%NUM_SMS}
     }
     %Activated, !swiglu_done = prog.launch @swiglu
-        callee<@swiglu> implementation<@swiglu_flow>
+        implementation<@swiglu_flow>
         inputs[@Gate_up] outputs[@Activated]
         attrs{ROWS=%ASSIGNMENTS, WIDTH=%I, NUM_SMS=%NUM_SMS}
     static.if <%B == 1> {
     %Expert_output, !expert_gemm2_direct_done = prog.launch @expert_gemm2_direct
-        callee<@grouped_gemm> implementation<@grouped_gemm_flow>
+        implementation<@grouped_gemm_flow>
         inputs[@Activated, @W_down] outputs[@Expert_output]
         attrs{M=%ASSIGNMENTS, N=%H, K=%I, E=%E, IDS=%ROUTE_IDS, A_ROWS=%ASSIGNMENTS, A_MAP=%SLOT_MAP, C_MAP=%SLOT_MAP, NUM_SMS=%NUM_SMS}
     %Weighted, !weighted_moe_sum_direct_done = prog.launch @weighted_moe_sum_direct
-        callee<@weighted_direct> implementation<@weighted_direct_flow>
+        implementation<@weighted_direct_flow>
         inputs[@Expert_output, @Probabilities] outputs[@Weighted]
         attrs{B=%B, H=%H, TK=%TK, IDS=%ROUTE_IDS, NUM_SMS=%NUM_SMS}
     }
     static.else {
     %Expert_output, !expert_gemm2_grouped_done = prog.launch @expert_gemm2_grouped
-        callee<@grouped_gemm> implementation<@grouped_gemm_flow>
+        implementation<@grouped_gemm_flow>
         inputs[@Activated, @W_down] outputs[@Expert_output]
         attrs{M=%ASSIGNMENTS, N=%H, K=%I, E=%E, IDS=%ROUTE_IDS, A_ROWS=%ASSIGNMENTS, A_MAP=%SORT_MAP, C_MAP=%SORT_MAP, NUM_SMS=%NUM_SMS}
     %Weighted, !weighted_moe_sum_grouped_done = prog.launch @weighted_moe_sum_grouped
-        callee<@weighted_grouped> implementation<@weighted_grouped_flow>
+        implementation<@weighted_grouped_flow>
         inputs[@Expert_output, @Probabilities, @Assignments] outputs[@Weighted]
         attrs{B=%B, H=%H, TK=%TK, IDS=%ROUTE_IDS, NUM_SMS=%NUM_SMS}
     }
     %Y, !final_residual_add_done = prog.launch @final_residual_add
-        callee<@residual_add> implementation<@residual_add_flow>
+        implementation<@residual_add_flow>
         inputs[@Attention_residual, @Weighted] outputs[@Y]
         attrs{ROWS=%B, WIDTH=%H, NUM_SMS=%NUM_SMS}
     prog.synchronize @compute after[!final_residual_add_done]

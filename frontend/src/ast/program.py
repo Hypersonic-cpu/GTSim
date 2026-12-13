@@ -1,4 +1,4 @@
-"""Program invocations reference definitions rather than embedding algorithms."""
+"""Ordered program invocations of FlowIR kernels."""
 
 from dataclasses import dataclass
 from enum import Enum
@@ -15,7 +15,6 @@ class CommandKind(str, Enum):
 @dataclass(frozen=True)
 class Invocation:
     id: str
-    callee: str
     implementation: str
     inputs: tuple[str, ...]
     outputs: tuple[str, ...]

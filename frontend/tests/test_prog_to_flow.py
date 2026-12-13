@@ -1,5 +1,6 @@
 """Independent checks of schedule instantiation, branching and composition."""
 
+import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -20,7 +21,6 @@ def build(program=None, sms=1):
     return compile_program(
         program or REFERENCE / "two_gemms.progir",
         {"NUM_SMS": sms},
-        [REFERENCE / "gemm.algoir"],
         [REFERENCE / "gemm.flowir"],
     )
 
@@ -46,10 +46,10 @@ class ProgramToFlowTests(unittest.TestCase):
         )
         self.assertEqual(first.ops[-1].region.tensor, "H")
         self.assertEqual(second.ops[1].region.tensor, "H")
-        self.assertEqual(first.ops[3].math.inputs, ("X", "W0"))
-        self.assertEqual(second.ops[3].math.inputs, ("H", "W1"))
+        self.assertEqual(first.inputs, ("X", "W0"))
+        self.assertEqual(second.inputs, ("H", "W1"))
         self.assertEqual(
-            (first.ops[-1].math.output, second.ops[-1].math.output), ("H", "Y")
+            (first.outputs, second.outputs), (("H",), ("Y",))
         )
         self.assertEqual(
             [t.shape for t in flow.tensors],
@@ -110,6 +110,17 @@ class ProgramToFlowTests(unittest.TestCase):
                 self.assertEqual(dict(program.launches[0].attributes)["N"], expected)
             self.assertEqual(len(build(path).regions), 4)
             self.assertEqual(len(lower_flow(build(path)).regions), 4)
+
+    def test_qwen_flow_text_preserves_launch_guards_and_operation_order(self):
+        frontend = SRC.parent
+        qwen = frontend / "asm/qwen3"
+        flow = compile_program(
+            qwen / "one_block.progir",
+            json.loads((qwen / "b1.json").read_text()),
+            (frontend / "lib").glob("*.flowir"),
+        )
+        self.assertTrue(any(region.static_ifs for region in flow.regions))
+        self.assertEqual(parse(serialize(flow)), flow)
 
     def test_generic_expression_folding_and_constraints(self):
         declarations = A.StaticDeclarations(

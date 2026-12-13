@@ -8,8 +8,8 @@ one ordered stream. There is no prefill, LM head, sampling or extra decode step.
 
 The model values follow the [official Qwen configuration](https://huggingface.co/Qwen/Qwen3-30B-A3B/blob/main/config.json)
 and the [Transformers Qwen3 MoE implementation](https://github.com/huggingface/transformers/blob/main/src/transformers/models/qwen3_moe/modeling_qwen3_moe.py).
-The shared text library contains the algorithms and schedules; the Program only
-declares tensors, parameters, invocations and static variant branches.
+The shared FlowIR library defines kernel implementations. This program declares
+tensors, parameters, kernel invocations, and static variant branches.
 
 The attention residual is materialized once, consumed by post-attention RMSNorm,
 and used again by the final MoE residual addition. Input Q/K head normalization

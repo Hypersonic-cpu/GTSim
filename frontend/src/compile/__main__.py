@@ -13,7 +13,6 @@ def main():
     cli.add_argument("source")
     cli.add_argument("--params", type=Path)
     cli.add_argument("--lib", type=Path)
-    cli.add_argument("--algo", action="append", default=[])
     cli.add_argument("--flow", action="append", default=[])
     cli.add_argument("--param", action="append", default=[], metavar="NAME=JSON_VALUE")
     cli.add_argument("-o", "--output", required=True)
@@ -25,11 +24,10 @@ def main():
     if args.params:
         parameters = {**json.loads(args.params.read_text()), **parameters}
     if args.lib:
-        args.algo += [str(p) for p in args.lib.glob("*.algoir")]
         args.flow += [str(p) for p in args.lib.glob("*.flowir")]
     source = parse_file(args.source)
     if isinstance(source, A.ProgIR):
-        source = compile_program(args.source, parameters, args.algo, args.flow)
+        source = compile_program(args.source, parameters, args.flow)
     elif parameters:
         bindings = {value.id: value.expression for value in source.static.arguments}
         bindings.update((name, repr(value)) for name, value in parameters.items())

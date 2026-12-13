@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from .common import Header, Tensor, DataType, DTypeParameter, StaticIf, StaticBinding
-from .algorithm import MathOperation
+from .arch import NativeOpcode
 from .profiles import ScheduleConfig
 from .schedule import (
     OpKind,
@@ -34,12 +34,11 @@ class FlowOp:
     region: SymbolicRegion | None
     slot: SlotUse | None
     results: tuple[SSAValue, ...]
-    math: MathOperation | None
+    compute_opcode: NativeOpcode | None
     capabilities: tuple[str, ...]
     destination: str | None
     event: str | None
     cast: DataType | DTypeParameter | None
-    implements: str | None
     iterations: tuple[TileLoop, ...]
     work_shape: tuple[int | str, ...]
     guard: str
@@ -52,6 +51,8 @@ class FlowRegion(Header):
     config: ScheduleConfig
     domain: ScheduleDomain
     tensors: tuple[Tensor, ...]
+    inputs: tuple[str, ...]
+    outputs: tuple[str, ...]
     mapping: Mapping
     ops: tuple[FlowOp, ...]
     executors: tuple[Executor, ...]

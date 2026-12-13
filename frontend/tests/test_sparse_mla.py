@@ -16,7 +16,7 @@ def expand(program, parameters):
     lib = FRONTEND / "lib"
     flow = compile_program(
         FRONTEND / "asm/glm5" / program, parameters,
-        list(lib.glob("*.algoir")), list(lib.glob("*.flowir")),
+        list(lib.glob("*.flowir")),
     )
     arch = lower_flow(flow)
     root = bound_resolver(arch.static, Resolver(EMPTY, {})).materialize_constants()

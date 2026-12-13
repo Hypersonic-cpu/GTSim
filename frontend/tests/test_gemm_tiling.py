@@ -29,7 +29,6 @@ class StructuredGemmTilingTests(unittest.TestCase):
         cls.flow = compile_program(
             cls.source,
             params,
-            list(cls.library.glob("*.algoir")),
             list(cls.library.glob("*.flowir")),
         )
         cls.root = bound_resolver(

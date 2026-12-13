@@ -18,7 +18,7 @@ REFERENCE = SRC.parent / "asm/gemm/reference"
 
 
 class ASTParserTests(unittest.TestCase):
-    def test_three_assembly_sources_create_typed_semantic_objects(self):
+    def test_program_and_kernel_signatures(self):
         prog = parser.parse_file(REFERENCE / "example.progir")
         self.assertIs(type(prog), A.ProgIR)
         self.assertEqual(
@@ -27,17 +27,12 @@ class ASTParserTests(unittest.TestCase):
         )
         self.assertIs(type(prog.tensors[0]), A.Tensor)
         self.assertEqual(prog.tensors[0].shape, ("M", "K"))
-        self.assertEqual(prog.launches[0].callee, "gemm_reference")
         self.assertEqual(prog.launches[0].implementation, "gemm_reference_flow")
         self.assertEqual(prog.commands[1].after, ("e0",))
-        algo = parser.parse_file(REFERENCE / "gemm.algoir")
-        self.assertIs(type(algo), A.AlgoIR)
-        self.assertEqual(tuple(d[2] for d in algo.domains), ("M", "N", "K"))
-        self.assertEqual(len(algo.computations), 2)
-        self.assertIn("sum_k(", algo.computations[0].expression)
-        self.assertEqual(algo.stages[1].after, ("operand_acquisition",))
         flow = parser.parse_file(REFERENCE / "gemm.flowir")
         self.assertIs(type(flow), A.FlowIR)
+        self.assertEqual(flow.regions[0].inputs, ("A", "B"))
+        self.assertEqual(flow.regions[0].outputs, ("C",))
         self.assertEqual(len(flow.regions[0].ops), 6)
         self.assertEqual(flow.regions[0].config.tile_shape, (128, 256, 64))
         self.assertEqual(flow.regions[0].domain.pipeline.depth, 2)
@@ -50,7 +45,7 @@ class ASTParserTests(unittest.TestCase):
         )
 
     def test_assembly_roundtrip_and_mutations_use_fields(self):
-        for file in ("example.progir", "gemm.algoir", "gemm.flowir"):
+        for file in ("example.progir", "gemm.flowir"):
             obj = parser.parse_file(REFERENCE / file)
             self.assertEqual(parser.parse(parser.serialize(obj)), obj)
             self.assertEqual(parser.parse(dumps(obj)), obj)
@@ -191,7 +186,7 @@ class ASTParserTests(unittest.TestCase):
   static.pred %compiler_enabled = %compiler_count > 1
   static.require <%compiler_count > 0>
 """
-        for filename in ("example.progir", "gemm.algoir", "gemm.flowir"):
+        for filename in ("example.progir", "gemm.flowir"):
             source = (REFERENCE / filename).read_text()
             source = source.replace("{\n", "{\n" + declaration, 1)
             root = parser.parse(source)
@@ -210,7 +205,7 @@ class ASTParserTests(unittest.TestCase):
             )
             self.assertIn("%compiler_count > 0", root.static.constraints)
             self.assertEqual(parser.parse(parser.serialize(root)), root)
-        for cls in (A.ProgIR, A.AlgoIR, A.FlowIR, A.ArchIR):
+        for cls in (A.ProgIR, A.FlowIR, A.ArchIR):
             self.assertEqual(
                 next(f for f in fields(cls) if f.name == "static").type,
                 A.StaticDeclarations,
@@ -218,12 +213,11 @@ class ASTParserTests(unittest.TestCase):
 
     def test_canonical_ir_class_structural_roundtrip(self):
         prog = parser.parse_file(REFERENCE / "example.progir")
-        algo = parser.parse_file(REFERENCE / "gemm.algoir")
         flow = parser.parse_file(REFERENCE / "gemm.flowir")
         from compile import lower_flow
 
         arch = lower_flow(flow)
-        for obj in (prog, algo, flow, arch):
+        for obj in (prog, flow, arch):
             parsed = parser.parse(dumps(obj))
             self.assertIs(type(parsed), type(obj))
             self.assertEqual(parsed, obj)
@@ -256,75 +250,16 @@ class ASTParserTests(unittest.TestCase):
         ):
             self.assertFalse(hasattr(A, name), name)
 
-    def test_arithmetic_special_functions_and_constants(self):
-        algo = parser.parse_file(REFERENCE / "gemm.algoir")
-        operations = (
-            A.MathOperation(
-                "integer_add_sub_shift",
-                A.OperationClass.ARITHMETIC,
-                A.ArithmeticCost.SIMPLE,
-                A.DataType.INT32,
-                ("x", "y"),
-                "z",
-                (),
-            ),
-            A.MathOperation(
-                "float_add_sub",
-                A.OperationClass.ARITHMETIC,
-                A.ArithmeticCost.SIMPLE,
-                A.DataType.FP32,
-                ("x", "y"),
-                "z",
-                (),
-            ),
-            A.MathOperation(
-                "divide",
-                A.OperationClass.ARITHMETIC,
-                A.ArithmeticCost.DIVIDE,
-                A.DataType.FP32,
-                ("x", "y"),
-                "z",
-                (),
-            ),
-            A.MathOperation(
-                "sin_cos",
-                A.OperationClass.SPECIAL_FUNCTION,
-                A.SpecialFunction.TRIGONOMETRIC,
-                A.DataType.FP32,
-                ("x",),
-                "z",
-                (),
-            ),
-            A.MathOperation(
-                "exp",
-                A.OperationClass.SPECIAL_FUNCTION,
-                A.SpecialFunction.EXPONENTIAL,
-                A.DataType.FP32,
-                ("x",),
-                "z",
-                (),
-            ),
-            A.MathOperation(
-                "log",
-                A.OperationClass.SPECIAL_FUNCTION,
-                A.SpecialFunction.LOGARITHMIC,
-                A.DataType.FP32,
-                ("x",),
-                "z",
-                (),
-            ),
-        )
-        changed = replace(algo, operations=operations)
-        self.assertEqual(parser.parse(parser.serialize(changed)), changed)
-        self.assertEqual(parser.parse(dumps(changed)), changed)
-        self.assertNotIn("SIN", A.OperationClass.__members__)
-        changed = replace(
-            algo,
-            accumulators=(
-                A.Constant("acc", A.ConstantValue.NEGATIVE_INFINITY, A.DataType.FP32),
-            ),
-        )
-        self.assertEqual(parser.parse(parser.serialize(changed)), changed)
+    def test_flow_compute_opcode_roundtrip(self):
+        source = (SRC.parent / "lib/swiglu.flowir").read_text()
+        flow = parser.parse(source)
+        opcodes = {op.compute_opcode for op in flow.regions[0].ops}
+        self.assertIn(A.NativeOpcode.MUL, opcodes)
+        self.assertIn(A.NativeOpcode.EXP, opcodes)
+        self.assertEqual(parser.parse(parser.serialize(flow)), flow)
+        self.assertEqual(parser.parse(dumps(flow)), flow)
+        with self.assertRaisesRegex(parser.ParseError, "expected a compute opcode"):
+            parser.parse(source.replace("sfu.exp", A.NativeOpcode.TMA_LOAD.value))
 
     def test_bad_input_has_parser_errors(self):
         for text in (
@@ -380,19 +315,6 @@ class ASTParserTests(unittest.TestCase):
             parser.parse(
                 (REFERENCE / "gemm.flowir").read_text().replace("stages(2)", "")
             )
-        algo = parser.parse_file(REFERENCE / "gemm.algoir")
-        bad = A.MathOperation(
-            "bad",
-            A.OperationClass.SPECIAL_FUNCTION,
-            A.ArithmeticCost.SIMPLE,
-            A.DataType.FP32,
-            ("x",),
-            "y",
-            (),
-        )
-        with self.assertRaisesRegex(parser.ParseError, "incompatible"):
-            parser.parse(dumps(replace(algo, operations=(bad,))))
-
     def test_no_legacy_imports_and_no_stdlib_ast_shadowing(self):
         code = """
 import sys, importlib.abc
@@ -402,7 +324,7 @@ class Block(importlib.abc.MetaPathFinder):
 sys.meta_path.insert(0,Block())
 import parser,ast,dataclasses
 assert hasattr(ast,"parse")
-for file in ("example.progir","gemm.algoir","gemm.flowir"):
+for file in ("example.progir","gemm.flowir"):
  obj=parser.parse_file(sys.argv[1]+"/"+file)
  assert parser.parse(parser.serialize(obj))==obj
 assert not any(n.startswith("gtsim_frontend") for n in sys.modules)

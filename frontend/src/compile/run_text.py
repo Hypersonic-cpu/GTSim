@@ -23,7 +23,6 @@ def main():
     flow = compile_program(
         args.source,
         json.loads(args.params.read_text()),
-        list(args.lib.glob("*.algoir")),
         list(args.lib.glob("*.flowir")),
     )
     arch = lower_flow(flow)

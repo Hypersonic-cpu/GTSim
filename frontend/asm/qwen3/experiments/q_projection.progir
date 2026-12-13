@@ -12,17 +12,17 @@ prog.program @q_projection {
   prog.stream @compute ordered {
     static.if <%SPLIT_K == 1> {
       %Q, !q_done = prog.launch @q_gemm
-          callee<@q_gemm> implementation<@q_gemm_ws>
+          implementation<@q_gemm_ws>
           inputs[@X_norm, @W_q] outputs[@Q]
           attrs{N=%N, K=%K, NUM_SMS=%NUM_SMS, BN=%BN, BK=%BK, SPLIT_K=%SPLIT_K}
     }
     static.else {
       %Partial, !gemm_done = prog.launch @q_gemm_partial
-          callee<@q_gemm> implementation<@q_gemm_ws>
+          implementation<@q_gemm_ws>
           inputs[@X_norm, @W_q] outputs[@Partial]
           attrs{N=%N, K=%K, NUM_SMS=%NUM_SMS, BN=%BN, BK=%BK, SPLIT_K=%SPLIT_K}
       %Q, !reduce_done = prog.launch @q_split_reduce
-          callee<@q_split_reduce> implementation<@q_split_reduce_flow>
+          implementation<@q_split_reduce_flow>
           inputs[@Partial] outputs[@Q]
           attrs{N=%N, NUM_SMS=%NUM_SMS, SPLIT_K=%SPLIT_K}
     }

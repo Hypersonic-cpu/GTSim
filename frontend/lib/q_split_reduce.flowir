@@ -1,4 +1,4 @@
-flow.kernel @q_split_reduce_flow schedule<explicit> target<sm90> {
+flow.kernel @q_split_reduce_flow schedule<explicit> target<sm90> origin<@q_split_reduce> inputs[@Partial] outputs[@Q] {
   static.param %N : index
   static.param %NUM_SMS : index
   static.param %SPLIT_K : index
@@ -18,8 +18,8 @@ flow.kernel @q_split_reduce_flow schedule<explicit> target<sm90> {
   flow.buffer %scratch slots(1) access<read_write> : bytes_per_slot<%scratch>
   flow.pipeline @reduce %k = 0 to 1 step 1 depth(1) generation_counts_per_wave[1] {
     %load, !read = flow.load_async @load @Partial[0, %offset]<SPLIT_Kx64> by %producer : tensor<SPLIT_Kx64xfp32>
-    %sum = flow.reduction @sum implements<@sum_partial> reads[%load] after[@load.complete:data] : tensor<1x64xfp32> work<SPLIT_Kx64>
-    %cast = flow.arithmetic @cast implements<@cast> reads[%sum] after[@sum.complete:data] : tensor<1x64xbf16>
+    %sum = flow.compute @sum opcode<reduce_sum> reads[%load] after[@load.complete:data] : tensor<1x64xfp32> work<SPLIT_Kx64>
+    %cast = flow.compute @cast opcode<simd.cast> reads[%sum] after[@sum.complete:data] : tensor<1x64xbf16>
   }
   !written = flow.store_async @store reads[%cast] cast<bf16> to @Q[0, %offset]<1x64> by %producer after[@cast.complete:data] scope<epilogue>
 }

@@ -1,4 +1,4 @@
-flow.kernel @dsa_index_score_flow schedule<explicit> target<sm90> {
+flow.kernel @dsa_index_score_flow schedule<explicit> target<sm90> origin<@dsa_index_score> inputs[@IQ, @Keys, @Head_weights, @NewKeys] outputs[@Scores] {
   static.param %QUERIES : index
   static.param %CONTEXT : index
   static.param %STAGE_START : index
@@ -46,11 +46,11 @@ flow.kernel @dsa_index_score_flow schedule<explicit> target<sm90> {
     %index_keys, !keys_ready = flow.load_async @index_keys @Keys[%OFFSET,0]<OLDxINDEX_WORDS> by %producer requires<bulk_copy_exact> : tensor<OLDxINDEX_WORDSxint32> static.if<%OLD>
     %new_keys, !new_keys_ready = flow.load_async @new_keys @NewKeys[%OFFSET+%OLD-%STAGE_START,0]<NEWxINDEX_WORDS> by %producer requires<bulk_copy_exact> : tensor<NEWxINDEX_WORDSxint32> static.if<%NEW>
     %head_weights, !weights_ready = flow.load_async @head_weights @Head_weights[%QUERY,0]<1xINDEX_HEADS> by %producer requires<bulk_copy_exact> : tensor<1xINDEX_HEADSxbf16>
-    %unpack_keys = flow.arithmetic @unpack_keys implements<@unpack_keys> reads[%index_keys,%new_keys] after[@index_keys.complete:keys_tile,@new_keys.complete:keys_tile] : tensor<VALIDxINDEX_DIMxbf16> work<VALIDxINDEX_DIM*2> static.if<%QUANTIZED>
-    %dot = flow.matmul @dot implements<@dot> reads[%index_q,%index_keys,%new_keys] after[@index_q.complete:data,@index_keys.complete:keys_tile,@new_keys.complete:keys_tile,@unpack_keys.complete:unpacked,@dot.complete:dot_acc] : tensor<INDEX_HEADSxVALIDxfp32> iterate<%executor = 0 to 4> iterate<%fragment = 0 to ceildiv(%INDEX_HEADS,64)*ceildiv(%VALID,64)*ceildiv(%INDEX_DIM,16)> work<16x64>
-    %relu = flow.arithmetic @relu implements<@relu> reads[%dot] after[@dot.complete:same_warp] : tensor<LOCAL_HEADSxVALIDxfp32> iterate<%executor = 0 to 4>
-    %weight = flow.arithmetic @weight implements<@weight> reads[%relu,%head_weights] after[@relu.complete:same_warp,@head_weights.complete:data] : tensor<LOCAL_HEADSxVALIDxfp32> iterate<%executor = 0 to 4>
-    %sum_heads = flow.reduction @sum_heads implements<@sum_heads> reads[%weight] after[@weight.complete:all_weights] : tensor<1xVALIDxfp32> work<INDEX_HEADSxVALID>
+    %unpack_keys = flow.compute @unpack_keys opcode<simd.mul> reads[%index_keys,%new_keys] after[@index_keys.complete:keys_tile,@new_keys.complete:keys_tile] : tensor<VALIDxINDEX_DIMxbf16> work<VALIDxINDEX_DIM*2> static.if<%QUANTIZED>
+    %dot = flow.matmul @dot reads[%index_q,%index_keys,%new_keys] after[@index_q.complete:data,@index_keys.complete:keys_tile,@new_keys.complete:keys_tile,@unpack_keys.complete:unpacked,@dot.complete:dot_acc] : tensor<INDEX_HEADSxVALIDxfp32> iterate<%executor = 0 to 4> iterate<%fragment = 0 to ceildiv(%INDEX_HEADS,64)*ceildiv(%VALID,64)*ceildiv(%INDEX_DIM,16)> work<16x64>
+    %relu = flow.compute @relu opcode<simd.add> reads[%dot] after[@dot.complete:same_warp] : tensor<LOCAL_HEADSxVALIDxfp32> iterate<%executor = 0 to 4>
+    %weight = flow.compute @weight opcode<simd.mul> reads[%relu,%head_weights] after[@relu.complete:same_warp,@head_weights.complete:data] : tensor<LOCAL_HEADSxVALIDxfp32> iterate<%executor = 0 to 4>
+    %sum_heads = flow.compute @sum_heads opcode<reduce_sum> reads[%weight] after[@weight.complete:all_weights] : tensor<1xVALIDxfp32> work<INDEX_HEADSxVALID>
     !score_done = flow.store_async @score_out reads[%sum_heads] cast<fp32> to @Scores[%QUERY,%OFFSET]<1xVALID> by %producer requires<bulk_copy_exact> after[@sum_heads.complete:data]
   }
 }

@@ -1,4 +1,4 @@
-flow.kernel @glm_router_topk_flow schedule<explicit> target<sm90> {
+flow.kernel @glm_router_topk_flow schedule<explicit> target<sm90> origin<@glm_router_topk> inputs[@Logits, @Correction] outputs[@ExpertIDs, @Probabilities] {
   static.param %B : index
   static.param %E : index
   static.param %TK : index
@@ -19,24 +19,24 @@ flow.kernel @glm_router_topk_flow schedule<explicit> target<sm90> {
   }
   flow.dependency_rule @all_selected from[@mask.complete, @argmax.complete, @selected_max.complete] at[%wave = %wave] select<all>
   %logits, !logits_ready = flow.load_async @logits @Logits[%cta, 0]<1xE> by %producer : tensor<1xExbf16> scope<prologue>
-  %logits_fp32 = flow.arithmetic @logits_fp32 implements<@logits_fp32> reads[%logits] after[@logits.complete:data] : tensor<1xExfp32> scope<prologue>
+  %logits_fp32 = flow.compute @logits_fp32 opcode<simd.cast> reads[%logits] after[@logits.complete:data] : tensor<1xExfp32> scope<prologue>
   %correction, !correction_ready = flow.load_async @correction @Correction[0,0]<1xE> by %producer : tensor<1xExfp32> scope<prologue>
-  %negate = flow.arithmetic @negate implements<@negate> reads[%logits_fp32] after[@logits_fp32.complete:data] : tensor<1xExfp32> scope<prologue>
-  %exp = flow.special_function @exp implements<@exp> reads[%negate] after[@negate.complete:data] : tensor<1xExfp32> scope<prologue>
-  %denominator = flow.arithmetic @denominator implements<@denominator> reads[%exp] after[@exp.complete:data] : tensor<1xExfp32> scope<prologue>
-  %sigmoid = flow.arithmetic @sigmoid implements<@sigmoid> reads[%denominator] after[@denominator.complete:data] : tensor<1xExfp32> scope<prologue>
-  %corrected = flow.arithmetic @corrected implements<@corrected> reads[%sigmoid, %correction] after[@sigmoid.complete:data, @correction.complete:data] : tensor<1xExfp32> scope<prologue>
+  %negate = flow.compute @negate opcode<simd.add> reads[%logits_fp32] after[@logits_fp32.complete:data] : tensor<1xExfp32> scope<prologue>
+  %exp = flow.compute @exp opcode<sfu.exp> reads[%negate] after[@negate.complete:data] : tensor<1xExfp32> scope<prologue>
+  %denominator = flow.compute @denominator opcode<simd.add> reads[%exp] after[@exp.complete:data] : tensor<1xExfp32> scope<prologue>
+  %sigmoid = flow.compute @sigmoid opcode<sfu.divide> reads[%denominator] after[@denominator.complete:data] : tensor<1xExfp32> scope<prologue>
+  %corrected = flow.compute @corrected opcode<simd.add> reads[%sigmoid, %correction] after[@sigmoid.complete:data, @correction.complete:data] : tensor<1xExfp32> scope<prologue>
   flow.pipeline @loop %k = 0 to %TK step 1 depth(1) generation_counts_per_wave[1] {
-    %selected_max = flow.reduction @selected_max implements<@selected_max> reads[%corrected] after[@corrected.complete:data, @mask.complete:previous_mask] : tensor<1x1xfp32> scope<pipeline> work<1xE>
-    %argmax = flow.arithmetic @argmax implements<@argmax> reads[%selected_max, %corrected] after[@selected_max.complete:data, @corrected.complete:data] : tensor<1xExint32> scope<pipeline>
-    %mask = flow.arithmetic @mask implements<@mask> reads[%argmax, %corrected] after[@argmax.complete:data, @corrected.complete:data, @mask.complete:previous_mask] : tensor<1xExfp32> scope<pipeline>
+    %selected_max = flow.compute @selected_max opcode<reduce_max> reads[%corrected] after[@corrected.complete:data, @mask.complete:previous_mask] : tensor<1x1xfp32> scope<pipeline> work<1xE>
+    %argmax = flow.compute @argmax opcode<simd.add> reads[%selected_max, %corrected] after[@selected_max.complete:data, @corrected.complete:data] : tensor<1xExint32> scope<pipeline>
+    %mask = flow.compute @mask opcode<simd.add> reads[%argmax, %corrected] after[@argmax.complete:data, @corrected.complete:data, @mask.complete:previous_mask] : tensor<1xExfp32> scope<pipeline>
   }
-  %pack_ids = flow.arithmetic @pack_ids implements<@pack_ids> reads[] after[@argmax.complete:all_selected] : tensor<1xTKxint32> scope<epilogue>
-  %pack = flow.arithmetic @pack implements<@pack> reads[%sigmoid] after[@sigmoid.complete:data, @argmax.complete:all_selected] : tensor<1xTKxfp32> scope<epilogue>
-  %selected_sum = flow.reduction @selected_sum implements<@selected_sum> reads[%pack] after[@pack.complete:data] : tensor<1x1xfp32> scope<epilogue> work<1xTK>
-  %renormalize = flow.arithmetic @renormalize implements<@renormalize> reads[%pack, %selected_sum] after[@pack.complete:data, @selected_sum.complete:data] : tensor<1xTKxfp32> scope<epilogue>
-  %rescale = flow.arithmetic @rescale implements<@rescale> reads[%renormalize] after[@renormalize.complete:data] : tensor<1xTKxfp32> scope<epilogue> static.args<scale=%ROUTED_SCALE>
-  %cast_prob = flow.arithmetic @cast_prob implements<@cast_prob> reads[%rescale] after[@rescale.complete:data] : tensor<1xTKxbf16> scope<epilogue>
+  %pack_ids = flow.compute @pack_ids opcode<simd.fill> reads[] after[@argmax.complete:all_selected] : tensor<1xTKxint32> scope<epilogue>
+  %pack = flow.compute @pack opcode<simd.add> reads[%sigmoid] after[@sigmoid.complete:data, @argmax.complete:all_selected] : tensor<1xTKxfp32> scope<epilogue>
+  %selected_sum = flow.compute @selected_sum opcode<reduce_sum> reads[%pack] after[@pack.complete:data] : tensor<1x1xfp32> scope<epilogue> work<1xTK>
+  %renormalize = flow.compute @renormalize opcode<sfu.divide> reads[%pack, %selected_sum] after[@pack.complete:data, @selected_sum.complete:data] : tensor<1xTKxfp32> scope<epilogue>
+  %rescale = flow.compute @rescale opcode<simd.mul> reads[%renormalize] after[@renormalize.complete:data] : tensor<1xTKxfp32> scope<epilogue> static.args<scale=%ROUTED_SCALE>
+  %cast_prob = flow.compute @cast_prob opcode<simd.cast> reads[%rescale] after[@rescale.complete:data] : tensor<1xTKxbf16> scope<epilogue>
   !ids_done = flow.store_async @ids reads[%pack_ids] cast<int32> to @ExpertIDs[%cta, 0]<1xTK> by %producer after[@pack_ids.complete:data] scope<epilogue>
   !prob_done = flow.store_async @prob reads[%cast_prob] cast<bf16> to @Probabilities[%cta, 0]<1xTK> by %producer after[@cast_prob.complete:data] scope<epilogue>
 }

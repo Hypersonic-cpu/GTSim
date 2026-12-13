@@ -1,4 +1,4 @@
-flow.kernel @gemm_reference_flow schedule<ref_h100_gemm_v0_1_0> target<sm90> {
+flow.kernel @gemm_reference_flow schedule<ref_h100_gemm_v0_1_0> target<sm90> origin<@gemm_reference> inputs[@A, @B] outputs[@C] {
   static.param %M : index range[128, *]
   static.param %N : index range[256, *]
   static.param %K : index range[64, *]
@@ -86,10 +86,10 @@ flow.kernel @gemm_reference_flow schedule<ref_h100_gemm_v0_1_0> target<sm90> {
       flow.acquire @acquire scope<pipeline> slots[%ab_stage.s(%k mod 2)] after[@matmul.complete:buffer_reuse]
       %load_A, !load_A_ready = flow.load_async @load_A @A[%row*128, %k*64]<128x64> to %a_stage.s(%k mod 2) by %producer after[@matmul.complete:buffer_reuse, @load_A.complete:previous_load, @load_B.complete:previous_load] requires<bulk_copy> : tensor<128x64xfp16>
       %load_B, !load_B_ready = flow.load_async @load_B @B[%k*64, %column*256]<64x256> to %b_stage.s(%k mod 2) by %producer after[@matmul.complete:buffer_reuse, @load_A.complete:previous_load, @load_B.complete:previous_load] requires<bulk_copy> : tensor<64x256xfp16>
-      %matmul, !matmul_done = flow.matmul @matmul implements<@matmul> reads[%load_A, %load_B, %matmul.prev<zero>] on_tile<@C[%row*128, %column*256]<128x256>> by %matrix after[@load_A.ready:load_A, @load_B.ready:load_B, @matmul.complete:previous_fragment, @store.complete:previous_tile_store] requires<matrix.mma> : tensor<128x256xfp32>
+      %matmul, !matmul_done = flow.matmul @matmul reads[%load_A, %load_B, %matmul.prev<zero>] on_tile<@C[%row*128, %column*256]<128x256>> by %matrix after[@load_A.ready:load_A, @load_B.ready:load_B, @matmul.complete:previous_fragment, @store.complete:previous_tile_store] requires<matrix.mma> : tensor<128x256xfp32>
       flow.release @release slots[%ab_stage.s(%k mod 2)] after[@matmul.complete:warp_tail]
     }
-    !store_done = flow.store_async @store implements<@cast_output> reads[%matmul] cast<fp16> to @C[%row*128, %column*256]<128x256> by %producer after[@matmul.complete:warp_tail, @matmul.complete:final_round, @store.issue:previous_chunk] requires<bulk_copy>
+    !store_done = flow.store_async @store reads[%matmul] cast<fp16> to @C[%row*128, %column*256]<128x256> by %producer after[@matmul.complete:warp_tail, @matmul.complete:final_round, @store.issue:previous_chunk] requires<bulk_copy>
   }
 }
 

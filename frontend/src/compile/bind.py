@@ -75,7 +75,7 @@ def bind_tensors(value, bindings):
         updates["id"] = bindings.get(value.id, value.id)
     elif isinstance(value, A.SymbolicRegion):
         updates["tensor"] = bindings.get(value.tensor, value.tensor)
-    elif isinstance(value, A.MathOperation):
+    elif isinstance(value, A.FlowRegion):
         updates["inputs"] = tuple(bindings.get(v, v) for v in value.inputs)
-        updates["output"] = bindings.get(value.output, value.output)
+        updates["outputs"] = tuple(bindings.get(v, v) for v in value.outputs)
     return replace(value, **updates)

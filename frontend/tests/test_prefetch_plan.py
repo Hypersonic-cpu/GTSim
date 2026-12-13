@@ -22,7 +22,7 @@ class PrefetchPlanTests(unittest.TestCase):
   prog.tensor @C : tensor<128x16384xfp16> storage<HBM>
   prog.stream @compute ordered {
     %C, !done = prog.launch @project
-        callee<@gemm_reference> implementation<@gemm_reference_flow>
+        implementation<@gemm_reference_flow>
         inputs[@A, @B] outputs[@C]
         attrs{M=128, N=16384, K=64, NUM_SMS=132}
     prog.synchronize @compute after[!done]
@@ -34,7 +34,6 @@ class PrefetchPlanTests(unittest.TestCase):
             flow = compile_program(
                 source,
                 {},
-                list(library.glob("*.algoir")),
                 list(library.glob("*.flowir")),
             )
         original = expand_arch(lower_flow(flow))[2]
@@ -89,7 +88,7 @@ class PrefetchPlanTests(unittest.TestCase):
   prog.tensor @C : tensor<128x4096xfp16> storage<HBM>
   prog.stream @compute ordered {
     %C, !done = prog.launch @project
-        callee<@gemm_reference> implementation<@gemm_reference_flow>
+        implementation<@gemm_reference_flow>
         inputs[@A, @B] outputs[@C]
         attrs{M=128, N=4096, K=64, NUM_SMS=132}
     prog.synchronize @compute after[!done]
@@ -101,7 +100,6 @@ class PrefetchPlanTests(unittest.TestCase):
             flow = compile_program(
                 source,
                 {},
-                list(library.glob("*.algoir")),
                 list(library.glob("*.flowir")),
             )
         plan = optimize(flow, Residency(2, 8, 96, 32, 4096, 0, 131072))

@@ -63,10 +63,10 @@ def program_variant(source, bn, bk):
     for group in GROUPS[:2]:
         for launch in group:
             pattern = (
-                rf"(prog\.launch @{launch}\s+callee<@(\w+)> implementation<@)\w+(>)"
+                rf"(prog\.launch @{launch}\s+implementation<@\w+_flow)>"
             )
             source, count = re.subn(
-                pattern, lambda m: m[1] + f"{m[2]}_flow_n{bn}_k{bk}" + m[3], source
+                pattern, rf"\g<1>_n{bn}_k{bk}>", source
             )
             assert count == 1, launch
     return source

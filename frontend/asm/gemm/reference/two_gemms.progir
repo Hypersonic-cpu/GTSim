@@ -7,11 +7,11 @@ prog.program @two_gemms {
   prog.tensor @Y : tensor<256x512xfp16> storage<HBM>
   prog.stream @compute ordered {
     %H, !first_done = prog.launch @first
-        callee<@gemm_reference> implementation<@gemm_reference_flow>
+        implementation<@gemm_reference_flow>
         inputs[@X, @W0] outputs[@H]
         attrs{M=256, N=256, K=192, NUM_SMS=%NUM_SMS}
     %Y, !second_done = prog.launch @second
-        callee<@gemm_reference> implementation<@gemm_reference_flow>
+        implementation<@gemm_reference_flow>
         inputs[@H, @W1] outputs[@Y]
         attrs{M=256, N=512, K=256, NUM_SMS=%NUM_SMS}
     prog.synchronize @compute after[!second_done]

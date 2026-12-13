@@ -1,4 +1,4 @@
-flow.kernel @join_rows_flow schedule<explicit> target<sm90> {
+flow.kernel @join_rows_flow schedule<explicit> target<sm90> origin<@join_rows> inputs[@Left, @Right] outputs[@Output] {
   static.param %ROWS : index
   static.param %LEFT : index
   static.param %RIGHT : index

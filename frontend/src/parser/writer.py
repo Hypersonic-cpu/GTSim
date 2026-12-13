@@ -55,7 +55,6 @@ def _flowop(op):
         if op.dependencies
         else ""
     )
-    implements = f" implements<@{op.implements}>" if op.implements else ""
     reads = "reads[" + ", ".join(operand(v) for v in op.operands) + "]"
     capabilities = (
         " requires<" + ", ".join(op.capabilities) + ">" if op.capabilities else ""
@@ -87,23 +86,21 @@ def _flowop(op):
         ty = "x".join(map(str, result.shape)) + "x" + enum(result.dtype)
         return (
             (f"%{role}, {event}" if event else f"%{role} = ")
-            + f"flow.matmul @{op.id}{implements} {reads}"
+            + f"flow.matmul @{op.id} {reads}"
             + (f" on_tile<{region(op.region)}>" if op.region else "")
             + f" by %matrix{deps}{capabilities} : tensor<{ty}>"
         )
     return (
         event
-        + f"flow.store_async @{op.id}{implements} {reads}"
+        + f"flow.store_async @{op.id} {reads}"
         + (f" cast<{enum(op.cast)}>" if op.cast else "")
         + f" to {region(op.region)} by %producer{deps}{capabilities}"
     )
 
 
 def flowop(op):
-    if op.kind in (A.OpKind.ARITHMETIC, A.OpKind.SPECIAL_FUNCTION, A.OpKind.REDUCTION):
-        text = f"%{op.id} = flow.{op.kind.value} @{op.id}"
-        if op.implements:
-            text += f" implements<@{op.implements}>"
+    if op.kind == A.OpKind.COMPUTE:
+        text = f"%{op.id} = flow.compute @{op.id} opcode<{enum(op.compute_opcode)}>"
         text += " reads[" + ", ".join(operand(v) for v in op.operands) + "]"
         if op.dependencies:
             text += (
@@ -153,7 +150,7 @@ def prog(ir):
                 begin = len(lines)
                 lines += [
                     f"    {lhs} = prog.launch @{inv.id}",
-                    f"        callee<@{inv.callee}> implementation<@{inv.implementation}>",
+                    f"        implementation<@{inv.implementation}>",
                     f"        inputs[{names(inv.inputs, '@')} ] outputs[{names(inv.outputs, '@')} ]".replace(
                         " ]", "]"
                     ),
@@ -179,74 +176,14 @@ def prog(ir):
     return "\n".join(lines) + "\n"
 
 
-def algo(ir):
-    by_name = {t.id: t for t in ir.tensors}
-    inputs = [by_name[name] for name in ir.inputs]
-    outs = [by_name[name] for name in ir.outputs]
-    sig = lambda ts: ", ".join(f"%{t.id}: {tensor(t)}" for t in ts)
-    lines = [
-        f"algo.kernel @{ir.symbol}({sig(inputs)})",
-        f"    -> ({sig(outs)}) {{",
-        *static_declarations(ir.static),
-        "  algo.domain "
-        + ", ".join(f"%{n} in [{lo}, {hi})" for n, lo, hi in ir.domains),
-    ]
-    tensors = {t.id: t for t in ir.tensors}
-    lines += [
-        f"  algo.accumulator @{constant.id} : {tensor(tensors[constant.id])} init<{'zero' if constant.value == 0 else enum(constant.value)}>"
-        for constant in ir.accumulators
-    ]
-    for computation in ir.computations:
-        name, result, meaning = (
-            computation.id,
-            computation.result,
-            computation.expression,
-        )
-        lines += [
-            f"  algo.compute @{name} result<{result}>",
-            f"      semantics<{meaning}>",
-        ]
-    for op in ir.operations:
-        lines.append(
-            f"  algo.op @{op.id} category<{enum(op.category)}> cost<{enum(op.cost) if op.cost is not None else 'none'}> dtype<{enum(op.dtype)}> inputs[{names(op.inputs, '%')}] output[%{op.output}] reduction[{', '.join(op.reduction_axes)}]"
-        )
-    for stage in ir.stages:
-        name, reads, after, produces, writes = (
-            stage.id,
-            stage.reads,
-            stage.after,
-            stage.produces,
-            stage.writes,
-        )
-        line = f"  algo.stage @{name}"
-        for label, values, prefix in [
-            ("reads", reads, "%"),
-            ("after", after, "@"),
-            ("produces", produces, "%"),
-            ("writes", writes, "%"),
-        ]:
-            if values:
-                line += f" {label}[{names(values, prefix)}]"
-        lines.append(line)
-    lines += [
-        "  algo.traits <" + ", ".join(enum(trait) for trait in ir.traits) + ">",
-        "  algo.require <" + ", ".join(ir.requirements) + ">",
-        "}",
-    ]
-    return "\n".join(lines) + "\n"
-
-
 def flow_region(ir):
     lines = [
         f"flow.region @{ir.symbol} schedule<{ir.schedule_id}> target<{ir.mapping.target}>"
         + (f" origin<@{ir.origin}>" if ir.origin else "")
+        + f" inputs[{names(ir.inputs, '@')}] outputs[{names(ir.outputs, '@')}]"
         + f" after[{names(ir.after, '@')}] {{"
     ]
     lines += static_declarations(ir.static)
-    for math in {op.math.id: op.math for op in ir.ops if op.math is not None}.values():
-        lines.append(
-            f"  flow.math @{math.id} category<{enum(math.category)}> cost<{enum(math.cost) if math.cost is not None else 'none'}> dtype<{enum(math.dtype)}> inputs[{names(math.inputs, '%')}] output[%{math.output}] reduction[{', '.join(math.reduction_axes)}]"
-        )
     lines += [
         f"  flow.tensor @{t.id} : {tensor(t, layout=True, symbolic=True)}"
         for t in ir.tensors
@@ -286,9 +223,12 @@ def flow_region(ir):
     ]
     for branch in ir.static_ifs:
         lines.append(
-            f"  static.if <{branch.condition}> scope[{names(branch.iterations, '%')}] {{"
+            f"  flow.guard @{branch.id} condition<{branch.condition}> scope[{names(branch.iterations, '%')}]"
         )
-    body_start = len(lines)
+    pipeline_ops = [i for i, op in enumerate(ir.ops) if op.scope == A.Scope.PIPELINE]
+    start = pipeline_ops[0] if pipeline_ops else 0
+    stop = pipeline_ops[-1] + 1 if pipeline_ops else 0
+    lines += ["  " + flowop(op) for op in ir.ops[:start]]
     pipe = ir.domain.pipeline
     lines += [
         f"  flow.pipeline @{pipe.id} %{pipe.loop.variable} = {pipe.loop.start} to {pipe.loop.stop} step {pipe.loop.step} depth({pipe.depth})",
@@ -296,13 +236,8 @@ def flow_region(ir):
         + ", ".join(map(str, pipe.stage.generation_counts_per_wave))
         + "] {",
     ]
-    lines += ["    " + flowop(op) for op in ir.ops if op.scope == A.Scope.PIPELINE]
-    lines += ["  }"] + [
-        "  " + flowop(op) for op in ir.ops if op.scope != A.Scope.PIPELINE
-    ]
-    if ir.static_ifs:
-        lines[body_start:] = ["  " + line for line in lines[body_start:]]
-        lines += ["  }" for _ in ir.static_ifs]
+    lines += ["    " + flowop(op) for op in ir.ops[start:stop]]
+    lines += ["  }", *("  " + flowop(op) for op in ir.ops[stop:])]
     lines.append("}")
     if ir.mapping_symbol:
         m = ir.mapping
@@ -346,8 +281,6 @@ def flow(ir):
 def serialize(ir):
     if isinstance(ir, A.ProgIR):
         return prog(ir)
-    if isinstance(ir, A.AlgoIR):
-        return algo(ir)
     if isinstance(ir, A.FlowIR):
         return flow(ir)
     if isinstance(ir, A.ArchIR):

@@ -1,4 +1,4 @@
-flow.kernel @sparse_mla_flow schedule<explicit> target<sm90> {
+flow.kernel @sparse_mla_flow schedule<explicit> target<sm90> origin<@sparse_mla> inputs[@Q, @KV, @Indices, @NewKV] outputs[@Partial, @LSE] {
   static.param %QUERIES : index
   static.param %CONTEXT : index
   static.param %STAGE_START : index
@@ -77,32 +77,32 @@ flow.kernel @sparse_mla_flow schedule<explicit> target<sm90> {
     flow.dependency_rule @state_pv from[@pv.complete] at[%wave = %wave, %k = %k-1, %executor = %executor] select<all>
   }
   %query, !query_ready = flow.load_async @query @Q[%QBASE,0]<HQxQK> by %producer requires<bulk_copy_exact> : tensor<HQxQKxbf16> scope<prologue>
-  %max_init = flow.arithmetic @max_init implements<@max_init> reads[] : tensor<ROWSx1xfp32> scope<prologue> iterate<%executor = 0 to 4> static.args<value=-inf>
-  %sum_init = flow.arithmetic @sum_init implements<@sum_init> reads[] : tensor<ROWSx1xfp32> scope<prologue> iterate<%executor = 0 to 4> static.args<value=0>
-  %out_init = flow.arithmetic @out_init implements<@out_init> reads[] : tensor<ROWSxKV_RANKxfp32> scope<prologue> iterate<%executor = 0 to 4> static.args<value=0>
+  %max_init = flow.compute @max_init opcode<simd.fill> reads[] : tensor<ROWSx1xfp32> scope<prologue> iterate<%executor = 0 to 4> static.args<value=-inf>
+  %sum_init = flow.compute @sum_init opcode<simd.fill> reads[] : tensor<ROWSx1xfp32> scope<prologue> iterate<%executor = 0 to 4> static.args<value=0>
+  %out_init = flow.compute @out_init opcode<simd.fill> reads[] : tensor<ROWSxKV_RANKxfp32> scope<prologue> iterate<%executor = 0 to 4> static.args<value=0>
   flow.pipeline @loop %k = 0 to %BLOCKS step 1 depth(%STAGES) generation_counts_per_wave[1] {
     %index, !index_ready = flow.load_async @index @Indices[%QUERY,%SLOT]<1xTILE> by %producer requires<bulk_copy_exact> after[@pv.complete:reuse_k] : tensor<1xTILExint32>
     %kv_row, !kv_ready = flow.load_async @kv_row @KV[%ROW,0]<1xENTRY_WORDS> by %producer requires<bulk_copy_exact> after[@index.complete:data] : tensor<1xENTRY_WORDSxint32> iterate<%entry = 0 to %TILE> static.if<%ROW<%STAGE_START>
     %new_row, !new_ready = flow.load_async @new_row @NewKV[%ROW-%STAGE_START,0]<1xENTRY_WORDS> by %producer requires<bulk_copy_exact> after[@index.complete:data] : tensor<1xENTRY_WORDSxint32> iterate<%entry = 0 to %TILE> static.if<%IN_STAGE>
-    %unpack = flow.arithmetic @unpack implements<@unpack> reads[%kv_row,%new_row] after[@kv_row.complete:kv_tile,@new_row.complete:kv_tile] : tensor<TILExQKxbf16> work<TILExUNPACK_WIDTH> static.if<%QUANTIZED>
-    %qk = flow.matmul @qk implements<@qk> reads[%query,%kv_row,%new_row] after[@query.complete:data, @kv_row.complete:kv_tile,@new_row.complete:kv_tile, @unpack.complete:loaded_kv, @qk.complete:qk_fragment] : tensor<HQxTILExfp32> scope<pipeline> iterate<%executor = 0 to 4> iterate<%fragment = 0 to ceildiv(%HQ,64)*ceildiv(%QK,16)*ceildiv(%TILE,64)> work<16x64>
-    %score = flow.arithmetic @score implements<@score> reads[%qk] after[@qk.complete:lane] : tensor<ROWSxTILExfp32> scope<pipeline> iterate<%executor = 0 to 4>
-    %tile_max = flow.reduction @tile_max implements<@tile_max> reads[%score] after[@score.complete:lane] : tensor<ROWSx1xfp32> scope<pipeline> iterate<%executor = 0 to 4> work<ROWSxTILE>
-    %max_new = flow.arithmetic @max_new implements<@max_new> reads[%tile_max] after[@tile_max.complete:lane, @max_init.complete:state_max_new, @max_new.complete:state_max_new] : tensor<ROWSx1xfp32> scope<pipeline> iterate<%executor = 0 to 4>
-    %alpha_delta = flow.arithmetic @alpha_delta implements<@alpha_delta> reads[%max_new] after[@max_new.complete:lane, @max_init.complete:state_max_new, @max_new.complete:state_max_new] : tensor<ROWSx1xfp32> scope<pipeline> iterate<%executor = 0 to 4> static.args<first=%k==0>
-    %alpha = flow.special_function @alpha implements<@alpha> reads[%alpha_delta] after[@alpha_delta.complete:lane] : tensor<ROWSx1xfp32> scope<pipeline> iterate<%executor = 0 to 4>
-    %delta = flow.arithmetic @delta implements<@delta> reads[%score, %max_new] after[@score.complete:lane, @max_new.complete:lane] : tensor<ROWSxTILExfp32> scope<pipeline> iterate<%executor = 0 to 4>
-    %probability = flow.special_function @probability implements<@probability> reads[%delta] after[@delta.complete:lane] : tensor<ROWSxTILExfp32> scope<pipeline> iterate<%executor = 0 to 4>
-    %prob_cast = flow.arithmetic @prob_cast implements<@prob_cast> reads[%probability] after[@probability.complete:lane] : tensor<ROWSxTILExbf16> scope<pipeline> iterate<%executor = 0 to 4>
-    %prob_sum = flow.reduction @prob_sum implements<@prob_sum> reads[%probability] after[@probability.complete:lane] : tensor<ROWSx1xfp32> scope<pipeline> iterate<%executor = 0 to 4> work<ROWSxTILE>
-    %sum_scaled = flow.arithmetic @sum_scaled implements<@sum_scaled> reads[%alpha] after[@alpha.complete:lane, @sum_init.complete:state_sum_new, @sum_new.complete:state_sum_new] : tensor<ROWSx1xfp32> scope<pipeline> iterate<%executor = 0 to 4>
-    %sum_new = flow.arithmetic @sum_new implements<@sum_new> reads[%sum_scaled, %prob_sum] after[@sum_scaled.complete:lane, @prob_sum.complete:lane] : tensor<ROWSx1xfp32> scope<pipeline> iterate<%executor = 0 to 4>
-    %out_scaled = flow.arithmetic @out_scaled implements<@out_scaled> reads[%alpha] after[@alpha.complete:lane, @out_init.complete:state_pv, @pv.complete:state_pv] : tensor<ROWSxKV_RANKxfp32> scope<pipeline> iterate<%executor = 0 to 4>
-    %pv = flow.matmul @pv implements<@pv> reads[%prob_cast,%kv_row,%new_row,%out_scaled] after[@prob_cast.complete:packed_rows, @kv_row.complete:kv_tile,@new_row.complete:kv_tile, @unpack.complete:loaded_kv, @out_scaled.complete:packed_rows, @pv.complete:pv_fragment] : tensor<HQxKV_RANKxfp32> scope<pipeline> iterate<%executor = 0 to 4> iterate<%fragment = 0 to ceildiv(%HQ,64)*ceildiv(%TILE,16)*ceildiv(%KV_RANK,64)> work<16x64>
+    %unpack = flow.compute @unpack opcode<simd.mul> reads[%kv_row,%new_row] after[@kv_row.complete:kv_tile,@new_row.complete:kv_tile] : tensor<TILExQKxbf16> work<TILExUNPACK_WIDTH> static.if<%QUANTIZED>
+    %qk = flow.matmul @qk reads[%query,%kv_row,%new_row] after[@query.complete:data, @kv_row.complete:kv_tile,@new_row.complete:kv_tile, @unpack.complete:loaded_kv, @qk.complete:qk_fragment] : tensor<HQxTILExfp32> scope<pipeline> iterate<%executor = 0 to 4> iterate<%fragment = 0 to ceildiv(%HQ,64)*ceildiv(%QK,16)*ceildiv(%TILE,64)> work<16x64>
+    %score = flow.compute @score opcode<simd.mul> reads[%qk] after[@qk.complete:lane] : tensor<ROWSxTILExfp32> scope<pipeline> iterate<%executor = 0 to 4>
+    %tile_max = flow.compute @tile_max opcode<reduce_max> reads[%score] after[@score.complete:lane] : tensor<ROWSx1xfp32> scope<pipeline> iterate<%executor = 0 to 4> work<ROWSxTILE>
+    %max_new = flow.compute @max_new opcode<simd.add> reads[%tile_max] after[@tile_max.complete:lane, @max_init.complete:state_max_new, @max_new.complete:state_max_new] : tensor<ROWSx1xfp32> scope<pipeline> iterate<%executor = 0 to 4>
+    %alpha_delta = flow.compute @alpha_delta opcode<simd.add> reads[%max_new] after[@max_new.complete:lane, @max_init.complete:state_max_new, @max_new.complete:state_max_new] : tensor<ROWSx1xfp32> scope<pipeline> iterate<%executor = 0 to 4> static.args<first=%k==0>
+    %alpha = flow.compute @alpha opcode<sfu.exp> reads[%alpha_delta] after[@alpha_delta.complete:lane] : tensor<ROWSx1xfp32> scope<pipeline> iterate<%executor = 0 to 4>
+    %delta = flow.compute @delta opcode<simd.add> reads[%score, %max_new] after[@score.complete:lane, @max_new.complete:lane] : tensor<ROWSxTILExfp32> scope<pipeline> iterate<%executor = 0 to 4>
+    %probability = flow.compute @probability opcode<sfu.exp> reads[%delta] after[@delta.complete:lane] : tensor<ROWSxTILExfp32> scope<pipeline> iterate<%executor = 0 to 4>
+    %prob_cast = flow.compute @prob_cast opcode<simd.cast> reads[%probability] after[@probability.complete:lane] : tensor<ROWSxTILExbf16> scope<pipeline> iterate<%executor = 0 to 4>
+    %prob_sum = flow.compute @prob_sum opcode<reduce_sum> reads[%probability] after[@probability.complete:lane] : tensor<ROWSx1xfp32> scope<pipeline> iterate<%executor = 0 to 4> work<ROWSxTILE>
+    %sum_scaled = flow.compute @sum_scaled opcode<simd.mul> reads[%alpha] after[@alpha.complete:lane, @sum_init.complete:state_sum_new, @sum_new.complete:state_sum_new] : tensor<ROWSx1xfp32> scope<pipeline> iterate<%executor = 0 to 4>
+    %sum_new = flow.compute @sum_new opcode<simd.add> reads[%sum_scaled, %prob_sum] after[@sum_scaled.complete:lane, @prob_sum.complete:lane] : tensor<ROWSx1xfp32> scope<pipeline> iterate<%executor = 0 to 4>
+    %out_scaled = flow.compute @out_scaled opcode<simd.mul> reads[%alpha] after[@alpha.complete:lane, @out_init.complete:state_pv, @pv.complete:state_pv] : tensor<ROWSxKV_RANKxfp32> scope<pipeline> iterate<%executor = 0 to 4>
+    %pv = flow.matmul @pv reads[%prob_cast,%kv_row,%new_row,%out_scaled] after[@prob_cast.complete:packed_rows, @kv_row.complete:kv_tile,@new_row.complete:kv_tile, @unpack.complete:loaded_kv, @out_scaled.complete:packed_rows, @pv.complete:pv_fragment] : tensor<HQxKV_RANKxfp32> scope<pipeline> iterate<%executor = 0 to 4> iterate<%fragment = 0 to ceildiv(%HQ,64)*ceildiv(%TILE,16)*ceildiv(%KV_RANK,64)> work<16x64>
   }
-  %normalize = flow.arithmetic @normalize implements<@normalize> reads[%pv, %sum_new] after[@pv.complete:last, @sum_new.complete:last] : tensor<ROWSxKV_RANKxfp32> scope<epilogue> iterate<%executor = 0 to 4>
-  %log_sum = flow.special_function @log_sum implements<@log_sum> reads[%sum_new] after[@sum_new.complete:last] : tensor<ROWSx1xfp32> scope<epilogue> iterate<%executor = 0 to 4>
-  %lse = flow.arithmetic @lse implements<@lse> reads[%max_new, %log_sum] after[@max_new.complete:last, @log_sum.complete:data] : tensor<ROWSx1xfp32> scope<epilogue> iterate<%executor = 0 to 4>
+  %normalize = flow.compute @normalize opcode<sfu.divide> reads[%pv, %sum_new] after[@pv.complete:last, @sum_new.complete:last] : tensor<ROWSxKV_RANKxfp32> scope<epilogue> iterate<%executor = 0 to 4>
+  %log_sum = flow.compute @log_sum opcode<sfu.log> reads[%sum_new] after[@sum_new.complete:last] : tensor<ROWSx1xfp32> scope<epilogue> iterate<%executor = 0 to 4>
+  %lse = flow.compute @lse opcode<simd.add> reads[%max_new, %log_sum] after[@max_new.complete:last, @log_sum.complete:data] : tensor<ROWSx1xfp32> scope<epilogue> iterate<%executor = 0 to 4>
   !partial_done = flow.store_async @partial_out reads[%normalize] cast<fp32> to @Partial[%PART_BASE,0]<HQxKV_RANK> by %producer requires<bulk_copy_exact> after[@normalize.complete:output_rows] scope<epilogue>
   !lse_done = flow.store_async @lse_out reads[%lse] cast<fp32> to @LSE[%PART_BASE,0]<HQx1> by %producer requires<bulk_copy_exact> after[@lse.complete:output_rows] scope<epilogue>
 }

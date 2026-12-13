@@ -95,8 +95,8 @@ def prog(root, static):
                 if not isinstance(line, str):
                     raise ValueError("unexpected nested program region")
                 if "prog.launch" in line:
-                    lhs, identity, callee, implementation, ins, outs, attrs = match(
-                        r"(.*?)=\s*prog.launch\s+@(\w+)\s+callee<@(\w+)>\s+implementation<@(\w+)>\s+inputs\[(.*?)\]\s+outputs\[(.*?)\]\s+attrs\{(.*?)\}",
+                    lhs, identity, implementation, ins, outs, attrs = match(
+                        r"(.*?)=\s*prog.launch\s+@(\w+)\s+implementation<@(\w+)>\s+inputs\[(.*?)\]\s+outputs\[(.*?)\]\s+attrs\{(.*?)\}",
                         line,
                     ).groups()
                     outputs, inputs = items(outs), items(ins)
@@ -117,7 +117,6 @@ def prog(root, static):
                             inputs=inputs,
                             outputs=outputs,
                             events=events,
-                            callee=callee,
                             implementation=implementation,
                             attributes=attributes,
                             guard=A.StaticIf(identity, guard, ())
@@ -155,77 +154,6 @@ def prog(root, static):
     )
 
 
-def algo(root, static):
-    header = " ".join(root.header)
-    symbol, ins, outs = match(
-        r"algo.kernel\s+@(\w+)\((.*?)\)\s*->\s*\((.*?)\)", header
-    ).groups()
-    tensors = tuple(
-        tensor(name, ty)
-        for name, ty in re.findall(r"%(\w+):\s*(tensor<[^>]+>)", ins + "," + outs)
-    )
-    domains = []
-    accumulators = []
-    computations = []
-    operations = []
-    stages = []
-    families = ()
-    requirements = ()
-    for line in statements(root.body):
-        if not isinstance(line, str):
-            raise ValueError("unexpected algorithm region")
-        if line.startswith("algo.domain"):
-            domains.extend(re.findall(r"%(\w+)\s+in\s+\[([^,]+),\s*([^\)]+)\)", line))
-        elif line.startswith("algo.accumulator"):
-            name, ty, init = match(
-                r"algo.accumulator\s+@(\w+)\s*:\s*(tensor<[^>]+>)\s+init<(\w+)>", line
-            ).groups()
-            tensors += (tensor(name, ty),)
-            accumulators.append(
-                A.Constant(
-                    name,
-                    0 if init == "zero" else A.ConstantValue(init),
-                    tensors[-1].dtype,
-                )
-            )
-        elif line.startswith("algo.compute"):
-            name, result, meaning = match(
-                r"algo.compute\s+@(\w+)\s+result<(.*?)>\s+semantics<(.*)>$", line
-            ).groups()
-            computations.append(A.Computation(name, result, meaning))
-        elif line.startswith("algo.op "):
-            operations.append(math_operation(line))
-        elif line.startswith("algo.stage"):
-            name = match(r"algo.stage\s+@(\w+)", line)[1]
-            values = []
-            for label in ("reads", "after", "produces", "writes"):
-                m = re.search(label + r"\[(.*?)\]", line)
-                values.append(items(m[1]) if m else ())
-            stages.append(A.AlgorithmStage(name, *values))
-        elif line.startswith("algo.traits"):
-            families = tuple(
-                A.AlgorithmTrait(value) for value in items(match(r"<(.*)>", line)[1])
-            )
-        elif line.startswith("algo.require"):
-            requirements = items(match(r"<(.*)>", line)[1])
-        else:
-            raise ValueError(f"unsupported algorithm statement: {line}")
-    return A.AlgoIR(
-        symbol,
-        static=static,
-        inputs=tuple(re.findall(r"%(\w+):", ins)),
-        outputs=tuple(re.findall(r"%(\w+):", outs)),
-        tensors=tensors,
-        domains=tuple(domains),
-        accumulators=tuple(accumulators),
-        computations=tuple(computations),
-        stages=tuple(stages),
-        operations=tuple(operations),
-        traits=families,
-        requirements=requirements,
-    )
-
-
 def value(text):
     name, previous, initial = match(
         r"%(\w+)(\.prev)?(?:<(\w+)>)?$", text.strip()
@@ -258,9 +186,7 @@ def operation(line, stage, views):
         "load_async": A.OpKind.COPY,
         "matmul": A.OpKind.MATRIX,
         "store_async": A.OpKind.STORE,
-        "arithmetic": A.OpKind.ARITHMETIC,
-        "special_function": A.OpKind.SPECIAL_FUNCTION,
-        "reduction": A.OpKind.REDUCTION,
+        "compute": A.OpKind.COMPUTE,
     }.get(opcode)
     if kind is None:
         raise ValueError(f"unsupported Flow operation: {opcode}")
@@ -291,9 +217,7 @@ def operation(line, stage, views):
     if opcode in (
         "load_async",
         "matmul",
-        "arithmetic",
-        "special_function",
-        "reduction",
+        "compute",
     ):
         ty = tensor(identity, match(r":\s*(tensor<[^>]+>)", line)[1])
         results = (A.SSAValue(A.ValueId(identity, 0, 0, None), ty.shape, ty.dtype),)
@@ -309,14 +233,13 @@ def operation(line, stage, views):
         reg,
         slot,
         results,
-        math=None,
+        compute_opcode=A.NativeOpcode(match(r"opcode<([^>]+)>", line)[1])
+        if kind == A.OpKind.COMPUTE
+        else None,
         capabilities=items(cap[1]) if cap else (),
         destination=dest[1] if dest else None,
         event=event[1] if event else None,
         cast=data_type(cast[1]) if cast else None,
-        implements=(
-            re.search(r"implements<@(\w+)>", line)[1] if "implements<" in line else None
-        ),
         iterations=tuple(
             A.TileLoop(name, name, 0, scalar(stop.strip()), 1)
             for name, stop in re.findall(r"iterate<%(\w+)\s*=\s*0\s+to\s+(.*?)>", line)
@@ -392,7 +315,6 @@ def flow_region(root, mapping, static):
     pipeline = None
     rules = []
     static_ifs = []
-    mathematics = {}
     for node, static_condition in flow_statements(root.body):
         if isinstance(node, A.StaticBranch):
             static_ifs.append(
@@ -419,9 +341,11 @@ def flow_region(root, mapping, static):
             ops.extend(operation(line, stage, views) for line in statements(node.body))
             continue
         line = node
-        if line.startswith("flow.math"):
-            op = math_operation(line)
-            mathematics[op.id] = op
+        if line.startswith("flow.guard "):
+            name, condition, scope = match(
+                r"flow.guard @(.*?) condition<(.*)> scope\[(.*)\]", line
+            ).groups()
+            static_ifs.append(A.StaticIf(name, condition, items(scope)))
         elif line.startswith("flow.dependency_rule"):
             name, sources, bindings, selection = match(
                 r"flow.dependency_rule\s+@(\w+)\s+from\[(.*?)\]\s+at\[(.*?)\]\s+select<(\w+)>",
@@ -485,7 +409,7 @@ def flow_region(root, mapping, static):
             ).groups()
             buffers.append(A.Buffer(name, scalar(slots), A.AccessMode(access), scalar(size)))
         elif re.search(
-            r"flow\.(?:store_async|load_async|arithmetic|special_function|reduction)",
+            r"flow\.(?:store_async|load_async|compute)",
             line,
         ):
             ops.append(
@@ -560,6 +484,15 @@ def flow_region(root, mapping, static):
         raise ValueError("flow.kernel requires an explicit mapping.program")
     if mtarget != target:
         raise ValueError("mapping target differs from flow.kernel target")
+    header = " ".join(root.header)
+    signature = re.search(r"inputs\[(.*?)\]\s+outputs\[(.*?)\]", header)
+    if root.name == "flow.kernel" and signature is None:
+        raise ValueError(f"{symbol}: FlowIR kernel requires inputs[] and outputs[]")
+    inputs, outputs = map(items, signature.groups()) if signature else ((), ())
+    if root.name == "flow.kernel":
+        ports = (*inputs, *outputs)
+        if len(ports) != len(set(ports)) or not set(ports) <= {t.id for t in tensors}:
+            raise ValueError(f"{symbol}: kernel ports must name distinct declared tensors")
     domain = A.ScheduleDomain(pipeline, tuple(loops))
     return A.FlowRegion(
         symbol,
@@ -569,7 +502,9 @@ def flow_region(root, mapping, static):
         domain=domain,
         tensors=tuple(tensors),
         mapping=mapobj,
-        ops=tuple(replace(op, math=mathematics.get(op.implements)) for op in ops),
+        inputs=inputs,
+        outputs=outputs,
+        ops=tuple(ops),
         executors=tuple(executors),
         buffers=tuple(buffers),
         buffer_views=tuple(views),
@@ -608,29 +543,6 @@ def dependency_kind(label):
     if label == "previous_load":
         return A.DependencyKind.LOOP_CARRIED
     return A.DependencyKind.DATA
-
-
-def math_operation(line):
-    identity, category, cost, dtype, inputs, output, axes = match(
-        r"(?:algo.op|flow.math)\s+@(\w+)\s+category<(\w+)>\s+cost<(\w+)>\s+dtype<(%?\w+)>\s+inputs\[(.*?)\]\s+output\[%(\w+)\]\s+reduction\[(.*?)\]",
-        line,
-    ).groups()
-    category = A.OperationClass(category)
-    subtypes = {
-        A.OperationClass.ARITHMETIC: A.ArithmeticCost,
-        A.OperationClass.SPECIAL_FUNCTION: A.SpecialFunction,
-        A.OperationClass.REDUCTION: A.ReductionKind,
-        A.OperationClass.COLLECTIVE: A.CollectiveKind,
-    }
-    if category in subtypes:
-        cost = subtypes[category](cost)
-    elif cost == "none":
-        cost = None
-    else:
-        raise ValueError(f"{category.value} does not accept cost subtype {cost}")
-    return A.MathOperation(
-        identity, category, cost, data_type(dtype), items(inputs), output, items(axes)
-    )
 
 
 def flow_program(root, static):

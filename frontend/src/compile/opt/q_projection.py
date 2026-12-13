@@ -105,8 +105,7 @@ def specialize_q_projection(flow, schedule, hbf):
         if region.symbol == "q_gemm_partial":
             tensors = tuple(replace(t, dtype=A.DataType.FP32) if t.id == "Partial" else t
                             for t in tensors)
-            ops = tuple(replace(op, cast=A.DataType.FP32,
-                                math=replace(op.math, dtype=A.DataType.FP32))
+            ops = tuple(replace(op, cast=A.DataType.FP32)
                         if op.id == "store" else op for op in ops)
         regions.append(replace(
             region, static=static, config=config, buffers=buffers, tensors=tensors, ops=ops,

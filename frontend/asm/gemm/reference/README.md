@@ -3,17 +3,14 @@
 The reusable assembly sources describe a symbolic GEMM program:
 
 - `example.progir`: ordered invocation and tensor bindings.
-- `gemm.algoir`: algorithm expressions, typed timing operations, and stages.
-- `gemm.flowir`: explicit tile schedule, dependencies, and resource mapping.
+- `gemm.flowir`: kernel signature, tile schedule, dependencies, and resource mapping.
 
 The dimensions and `NUM_SMS` remain symbolic. Tile geometry is explicit through
 `tile(128x256x64)` and `matrix_tile(64x64x16)`, with two pipeline stages.
-`algo.traits` uses enum-backed structural traits.
 
-These files use the design document's proposed inspection syntax.
 `frontend/src/parser/` reads them into independent typed AST definitions in
-`frontend/src/ast/`: `ProgIR`, `AlgoIR`, and `FlowIR`. Tensor shapes, invocation
-references, algorithm expressions, loops, operations, dependencies, and mappings
+`frontend/src/ast/`: `ProgIR` and `FlowIR`. Tensor shapes, invocation
+references, loops, operations, dependencies, and mappings
 are parsed into fields. Writing uses these fields rather than the original text.
 Assembly round trips preserve AST values; whitespace is normalized.
 
@@ -35,7 +32,7 @@ The `ast/` source directory is loaded under the private Python namespace
 New `.nvir` exports use MLIR-like text; the runtime streams concrete native
 instructions over IPC instead of writing a complete DAG JSON file.
 
-`two_gemms.progir` invokes the same algorithm and schedule twice, with K=192 and
+`two_gemms.progir` invokes the same kernel template twice, with K=192 and
 K=256. `two_gemms.flowir` is the generated unified FlowIR: two symbolic scheduled
 bodies connected through tensor H, with distinct `static.bind` arguments.
 `two_gemms.nvir` retains structured Native loops and conditions. Parameter

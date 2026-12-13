@@ -25,7 +25,7 @@ class PrefetchPanelTests(unittest.TestCase):
   prog.tensor @C : tensor<4x512xbf16> storage<HBM>
   prog.stream @compute ordered {
     %C, !done = prog.launch @gemm
-        callee<@small_m_gemm> implementation<@small_m_gemm_flow>
+        implementation<@small_m_gemm_flow>
         inputs[@A,@B] outputs[@C]
         attrs{M=4,N=512,K=256,NUM_SMS=132}
     prog.synchronize @compute after[!done]
@@ -33,7 +33,7 @@ class PrefetchPanelTests(unittest.TestCase):
   prog.return @C after[!done]
 }
 """)
-            flow = compile_program(source, {}, [library / "small_m_gemm.algoir"],
+            flow = compile_program(source, {},
                                    [library / "small_m_gemm.flowir"])
         config = Residency(2, 8, 96, 32, 4096, 0, 32768, buffer_count=2, streaming=True)
         plan = optimize(flow, config, {"A": None, "B": None, "C": None})

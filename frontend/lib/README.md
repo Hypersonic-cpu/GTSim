@@ -1,9 +1,9 @@
 # Textual operator library
 
-The normal compiler reads these `.algoir` and `.flowir` definitions directly.
-They contain parameter declarations, formulas, scheduled dataflow, and structured
-loops. No Python workload generator is invoked. All kernel invocations share the
-AST/parser/compiler in `frontend/src/`.
+Each `.flowir` file declares a kernel implementation with ordered tensor ports,
+static parameters, a tile schedule, memory operations, and resource mapping.
+ProgIR binds launch tensors to those ports. Compute operations specify the
+instruction used for timing with `opcode<...>`.
 
 | Files                                              | Contract                                                                                         |
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------ |

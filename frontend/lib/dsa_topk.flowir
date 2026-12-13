@@ -1,4 +1,4 @@
-flow.kernel @dsa_topk_flow schedule<explicit> target<sm90> {
+flow.kernel @dsa_topk_flow schedule<explicit> target<sm90> origin<@dsa_topk> inputs[@Scores] outputs[@Indices] {
   static.param %QUERIES : index
   static.param %CONTEXT : index
   static.param %TOPK : index
@@ -31,10 +31,10 @@ flow.kernel @dsa_topk_flow schedule<explicit> target<sm90> {
   flow.dependency_rule @final_threshold from[@threshold.complete] at[%wave=%wave,%k=%ITERATIONS-1] select<all>
   flow.pipeline @radix %k = 0 to %ITERATIONS step 1 depth(1) generation_counts_per_wave[1] {
     %score_tile, !score_ready = flow.load_async @score_tile @Scores[%cta,%OFFSET]<1xVALID> by %producer requires<bulk_copy_exact> after[@scan_tile.complete:prior_tile,@threshold.complete:prior_pass] : tensor<1xVALIDxfp32>
-    %scan_tile = flow.arithmetic @scan_tile implements<@scan_tile> reads[%score_tile] after[@score_tile.complete:data] : tensor<1xVALIDxint32> work<1xVALID*3>
-    %threshold = flow.reduction @threshold implements<@threshold> reads[%scan_tile] after[@scan_tile.complete:data] : tensor<1x1xint32> work<8x256> static.if<%LOCAL==%TILES-1>
+    %scan_tile = flow.compute @scan_tile opcode<simd.add> reads[%score_tile] after[@score_tile.complete:data] : tensor<1xVALIDxint32> work<1xVALID*3>
+    %threshold = flow.compute @threshold opcode<reduce_sum> reads[%scan_tile] after[@scan_tile.complete:data] : tensor<1x1xint32> work<8x256> static.if<%LOCAL==%TILES-1>
   }
-  %refine = flow.arithmetic @refine implements<@refine> reads[%threshold] after[@threshold.complete:final_threshold] : tensor<1xTOPKxint32> work<1xREFINE_WORK> scope<epilogue>
+  %refine = flow.compute @refine opcode<simd.add> reads[%threshold] after[@threshold.complete:final_threshold] : tensor<1xTOPKxint32> work<1xREFINE_WORK> scope<epilogue>
   !topk_done = flow.store_async @topk_out reads[%refine] cast<int32> to @Indices[%cta,0]<1xTOPK> by %producer requires<bulk_copy_exact> after[@refine.complete:data] scope<epilogue>
 }
 mapping.program @dsa_topk_mapping flow<@dsa_topk_flow> target<sm90> placement<round_robin> {

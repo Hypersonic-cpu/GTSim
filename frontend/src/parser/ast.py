@@ -14,7 +14,6 @@ if _NAMESPACE not in sys.modules:
 for _name in (
     "model",
     "common",
-    "algorithm",
     "program",
     "mapping",
     "profiles",

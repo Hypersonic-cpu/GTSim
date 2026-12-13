@@ -1,4 +1,4 @@
-flow.kernel @extract_flow schedule<explicit> target<sm90> {
+flow.kernel @extract_flow schedule<explicit> target<sm90> origin<@extract> inputs[@Input] outputs[@Output] {
   static.param %B : index
   static.param %HEADS : index
   static.param %D : index

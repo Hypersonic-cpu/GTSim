@@ -7,12 +7,13 @@ requested by the simulator:
 ProgIR -> FlowIR -> ArchIR -> NativeExpander -> bounded InstructionBatch IPC
 ```
 
-`frontend/src/ast/` contains typed ProgIR, AlgoIR, FlowIR and ArchIR records.
-`frontend/src/parser/` reads and writes their textual forms. The compiler
-stages are:
+`frontend/asm/` contains workload programs. `frontend/lib/` contains FlowIR
+kernel templates with ordered tensor ports, parameters, dependencies, and
+execution opcodes. A ProgIR launch selects a template with
+`implementation<@kernel>` and binds its inputs and outputs in declaration order.
+For example, `flow.compute @exp opcode<sfu.exp>` selects a native SFU operation.
 
 - `compile/prog_to_flow.py` composes ordered program launches.
-- `compile/algo_to_flow.py` specializes an algorithm with a supplied schedule.
 - `compile/flow_to_arch.py` lowers FlowIR to structured ArchIR.
 - `compile/expand_native.py` expands one region through
   `NativeExpander.expand_to(emit_cta, emit_instruction)` callbacks.

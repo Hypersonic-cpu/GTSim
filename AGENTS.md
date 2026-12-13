@@ -18,6 +18,10 @@ Use CMake 3.20+, a C++23 compiler, Ninja, and Python 3. Initialize submodules wi
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
+```
+
+Run if you need extra verification: (not necessary in each modification)
+```bash
 ./build/gtsim_gemm configs/v0.1.0/h100-sxm.yaml 512 512 512
 ./build/gtsim_fa3 configs/v0.1.0/h100-sxm.yaml 1 32 8 128 128
 ctest --test-dir build --output-on-failure
@@ -31,6 +35,9 @@ These configure and build the simulator, run example workloads, execute checks, 
 ## Coding Style & Naming Conventions
 
 Follow nearby code: four-space indentation, braces on the declaration or control-flow line, `GTSim` namespaces, PascalCase types, and snake_case functions and variables. Pair core `.cpp` files with matching `.h` headers. Python scripts use four-space indentation and snake_case names. No formatter or linter is configured; GCC/Clang builds enable `-Wall -Wextra -Wpedantic`.
+
+Use as least comments in code as possible. Code would be better self-explained.
+Use as least documentation files as possible. One topic should use only one doc file.
 
 ## Testing Guidelines
 

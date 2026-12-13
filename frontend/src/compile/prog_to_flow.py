@@ -3,12 +3,11 @@
 from dataclasses import replace
 from pathlib import Path
 from parser import ast as A, parse_file
-from .algo_to_flow import compile_algorithm
 from .static import EMPTY, Resolver, bound_resolver, source_symbol
-from .bind import bind_data_types
+from .bind import bind_data_types, bind_tensors
 
 
-def compile_program(program_path, parameters, algorithm_paths, schedule_paths):
+def compile_program(program_path, parameters, kernel_paths):
     program = parse_file(program_path)
     static = replace(
         program.static,
@@ -22,8 +21,7 @@ def compile_program(program_path, parameters, algorithm_paths, schedule_paths):
     root = bound_resolver(static, Resolver(EMPTY, {}))
     program = bind_data_types(program, root)
     (stream,) = program.streams
-    algorithms = {source_symbol(path): Path(path) for path in algorithm_paths}
-    schedules = {source_symbol(path): Path(path) for path in schedule_paths}
+    kernels = {source_symbol(path): Path(path) for path in kernel_paths}
     tensors = {tensor.id: tensor for tensor in program.tensors}
     invocations = {inv.id: inv for inv in program.launches}
     regions, events, produced = [], {}, {t.id for t in program.tensors if t.external}
@@ -43,24 +41,27 @@ def compile_program(program_path, parameters, algorithm_paths, schedule_paths):
         invocation = invocations[command.target]
         if not set(invocation.inputs) <= produced:
             raise ValueError(f"input has no preceding producer: {invocation.id}")
-        values = dict(invocation.attributes)
-        algorithm = parse_file(algorithms[invocation.callee])
-        if len(algorithm.inputs) != len(invocation.inputs) or len(
-            algorithm.outputs
-        ) != len(invocation.outputs):
-            raise ValueError("invocation tensor arity differs from algorithm signature")
+        flow = parse_file(kernels[invocation.implementation])
+        (kernel,) = flow.regions
+        if (len(kernel.inputs), len(kernel.outputs)) != (
+            len(invocation.inputs), len(invocation.outputs)
+        ):
+            raise ValueError(f"{invocation.id}: tensor arity differs from FlowIR kernel signature")
         bindings = dict(
             zip(
-                (*algorithm.inputs, *algorithm.outputs),
+                (*kernel.inputs, *kernel.outputs),
                 (*invocation.inputs, *invocation.outputs),
             )
         )
-        region = compile_algorithm(
-            algorithms[invocation.callee],
-            schedules[invocation.implementation],
-            values,
+        arguments = tuple(
+            A.StaticBinding(name, expr) for name, expr in invocation.attributes
+        )
+        region = bind_tensors(
+            replace(
+                kernel,
+                static=replace(flow.static, arguments=arguments),
+            ),
             bindings,
-            tensors,
         )
         if invocation.guard:
             region = replace(

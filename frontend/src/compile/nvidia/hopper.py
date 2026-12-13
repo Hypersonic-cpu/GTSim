@@ -179,7 +179,7 @@ def select(op, flow, positions):
         from .vector import select_vector
 
         return select_vector(op, flow)
-    if op.kind in (A.OpKind.ARITHMETIC, A.OpKind.SPECIAL_FUNCTION, A.OpKind.REDUCTION):
+    if op.kind == A.OpKind.COMPUTE:
         from .vector import select_vector
 
         return select_vector(op, flow)

@@ -85,7 +85,7 @@ def plan_program(
     layouts = layouts or {}
     placements = placements or {}
     flow = compile_program(
-        source, params, list(lib.glob("*.algoir")), list(lib.glob("*.flowir"))
+        source, params, list(lib.glob("*.flowir"))
     )
     root = bound_resolver(flow.static, Resolver(EMPTY, {})).materialize_constants()
     if gemm_tiling is not None:

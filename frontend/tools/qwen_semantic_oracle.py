@@ -125,7 +125,7 @@ def main():
     assert launches["final_residual_add"].inputs == ("Attention_residual", "Weighted")
     assert launches["q_norm_rope"].attributes != launches["k_norm_rope"].attributes
     assert dict(launches["q_norm_rope"].attributes)["CONTEXTS"] == "%CONTEXTS"
-    assert launches["v_extract"].callee == "extract"
+    assert launches["v_extract"].implementation == "extract_flow"
     swiglu = parse_file("frontend/lib/swiglu.flowir").regions[0]
     gate, up = swiglu.ops[:2]
     assert (

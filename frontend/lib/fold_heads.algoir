@@ -1,9 +1,0 @@
-algo.kernel @fold_heads(%Input: tensor<HEAD_ROWSxHEAD_WIDTHxbf16>)
-    -> (%Packed: tensor<BxPACKED_WIDTHxbf16>) {
-  static.param %B : index
-  static.param %HEADS : index
-  static.param %HEAD_WIDTH : index
-  static.param %NUM_SMS : index
-  algo.domain %row in [0, 1)
-  algo.compute @contract_Packed result<%Packed> semantics<Packed[q,h*HEAD_WIDTH+d] = Input[q*HEADS+h,d]>
-}

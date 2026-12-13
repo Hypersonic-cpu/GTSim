@@ -1,4 +1,4 @@
-flow.kernel @small_m_gemm_32_flow schedule<explicit> target<sm90> {
+flow.kernel @small_m_gemm_32_flow schedule<explicit> target<sm90> origin<@small_m_gemm> inputs[@A, @B] outputs[@C] {
   static.param %M : index
   static.param %N : index
   static.param %K : index
@@ -35,9 +35,9 @@ flow.kernel @small_m_gemm_32_flow schedule<explicit> target<sm90> {
   flow.pipeline @loop %k = 0 to ceildiv(%K,16) step 1 depth(2) generation_counts_per_wave[1] {
     %load_A, !load_A_ready = flow.load_async @load_A @A[%AROW, %k*16]<VALIDx16> by %producer after[@matmul.complete:prior_acc, @load_A.issue:prior_copy, @load_B.issue:prior_copy] : tensor<VALIDx16xbf16> scope<pipeline>
     %load_B, !load_B_ready = flow.load_async @load_B @B[%WEIGHT_ROW+%k*16, %COL*32]<16x32> by %producer after[@matmul.complete:prior_acc, @load_A.issue:prior_copy, @load_B.issue:prior_copy] : tensor<16x32xbf16> scope<pipeline>
-    %matmul, !matmul_done = flow.matmul @matmul implements<@matmul> reads[%load_A, %load_B, %matmul.prev<zero>] on_tile<@C[%CROW, %COL*32]<VALIDx32>> by %matrix after[@load_A.complete:data, @load_B.complete:data, @matmul.complete:fragment] : tensor<16x32xfp32> scope<pipeline>
+    %matmul, !matmul_done = flow.matmul @matmul reads[%load_A, %load_B, %matmul.prev<zero>] on_tile<@C[%CROW, %COL*32]<VALIDx32>> by %matrix after[@load_A.complete:data, @load_B.complete:data, @matmul.complete:fragment] : tensor<16x32xfp32> scope<pipeline>
   }
-  !store_done = flow.store_async @store implements<@cast_output> reads[%matmul] cast<bf16> to @C[%CROW, %COL*32]<VALIDx32> by %producer after[@matmul.complete:last] scope<epilogue>
+  !store_done = flow.store_async @store reads[%matmul] cast<bf16> to @C[%CROW, %COL*32]<VALIDx32> by %producer after[@matmul.complete:last] scope<epilogue>
 }
 mapping.program @small_m_gemm_32_mapping flow<@small_m_gemm_32_flow> target<sm90> placement<round_robin> {
   map.execute @producer capability<bulk_copy> -> @TMA

@@ -20,12 +20,11 @@ except ImportError:
 FRONTEND = Path(__file__).resolve().parents[1]
 LIB = FRONTEND / "lib"
 PROG = FRONTEND / "asm/qwen3/experiments/attention_dataflow.progir"
-ALGO = LIB / "qwen_decode_attention.algoir"
 
 
 def workload(candidate):
     model = dict(B=2, HQ=10, HKV=2, D=24, CONTEXTS=[70, 82], NUM_SMS=132)
-    return model, instantiate(PROG, ALGO, LIB, model, candidate)[1:]
+    return model, instantiate(PROG, LIB, model, candidate)[1:]
 
 
 def phase_name(name):

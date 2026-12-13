@@ -2,7 +2,7 @@
 
 from pathlib import Path
 from . import ast
-from .ast import ProgIR, AlgoIR, FlowIR, ArchIR
+from .ast import ProgIR, FlowIR, ArchIR
 from . import syntax, semantic
 
 
@@ -43,8 +43,6 @@ def from_module(module):
             from .native import parse as parse_arch
 
             return parse_arch(root, static)
-        if root.name == "algo.kernel" and len(roots) == 1:
-            return semantic.algo(root, static)
         if root.name == "flow.kernel" and len(roots) <= 2:
             if len(roots) == 2 and roots[1].name != "mapping.program":
                 raise ValueError("expected mapping.program after flow.kernel")
@@ -99,7 +97,6 @@ def serialize_file(ir, path):
 
 __all__ = [
     "ProgIR",
-    "AlgoIR",
     "FlowIR",
     "ArchIR",
     "ParseError",

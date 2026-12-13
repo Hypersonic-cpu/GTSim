@@ -1,4 +1,4 @@
-flow.kernel @hadamard_rows_flow schedule<explicit> target<sm90> {
+flow.kernel @hadamard_rows_flow schedule<explicit> target<sm90> origin<@hadamard_rows> inputs[@Input] outputs[@Output] {
   static.param %ROWS : index
   static.param %WIDTH : index
   static.param %NUM_SMS : index
@@ -16,9 +16,9 @@ flow.kernel @hadamard_rows_flow schedule<explicit> target<sm90> {
   flow.dependency_rule @last from[@butterfly.complete] at[%wave=%wave,%k=%LEVELS-1] select<all>
   %row, !ready = flow.load_async @row @Input[%cta,0]<1xWIDTH> by %producer : tensor<1xWIDTHxbf16> scope<prologue>
   flow.pipeline @transform %k = 0 to %LEVELS step 1 depth(1) generation_counts_per_wave[1] {
-    %butterfly = flow.arithmetic @butterfly implements<@butterfly> reads[%row] after[@row.complete:data,@butterfly.complete:prior] : tensor<1xWIDTHxfp32>
+    %butterfly = flow.compute @butterfly opcode<simd.add> reads[%row] after[@row.complete:data,@butterfly.complete:prior] : tensor<1xWIDTHxfp32>
   }
-  %normalize = flow.arithmetic @normalize implements<@normalize> reads[%butterfly] after[@butterfly.complete:last] : tensor<1xWIDTHxfp32> scope<epilogue>
+  %normalize = flow.compute @normalize opcode<simd.mul> reads[%butterfly] after[@butterfly.complete:last] : tensor<1xWIDTHxfp32> scope<epilogue>
   !out = flow.store_async @out reads[%normalize] cast<bf16> to @Output[%cta,0]<1xWIDTH> by %producer after[@normalize.complete:data] scope<epilogue>
 }
 mapping.program @hadamard_rows_mapping flow<@hadamard_rows_flow> target<sm90> placement<round_robin> {

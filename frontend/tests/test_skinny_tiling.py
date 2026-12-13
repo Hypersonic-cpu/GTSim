@@ -27,7 +27,7 @@ class SkinnyTilingTests(unittest.TestCase):
   prog.tensor @C : tensor<4x512xbf16> storage<HBM>
   prog.stream @compute ordered {{
     %C, !done = prog.launch @gemm
-        callee<@small_m_gemm> implementation<@small_m_gemm_flow_n{bn}_k{bk}>
+        implementation<@small_m_gemm_flow_n{bn}_k{bk}>
         inputs[@A,@B] outputs[@C]
         attrs{{M=4,N=512,K={bk},NUM_SMS=132}}
     prog.synchronize @compute after[!done]
@@ -37,7 +37,7 @@ class SkinnyTilingTests(unittest.TestCase):
 """)
                 execution = expand_arch(
                     lower_flow(
-                        compile_program(source, {}, [library / "small_m_gemm.algoir"], [flow])
+                        compile_program(source, {}, [flow])
                     )
                 )
                 tensor_records, ctas, ops = execution

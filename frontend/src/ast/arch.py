@@ -39,6 +39,16 @@ class NativeOpcode(str, Enum):
     SIN = "sfu.sin"
     COS = "sfu.cos"
 
+    @property
+    def compute_resource(self):
+        if self.value.startswith("sfu."):
+            return ExecutionResource.SPECIAL_FUNCTION
+        if self == NativeOpcode.SHUFFLE:
+            return ExecutionResource.SHUFFLE
+        if self.value.startswith(("simd.", "reduce_")):
+            return ExecutionResource.ARITHMETIC
+        return None
+
 
 @dataclass(frozen=True)
 class NativeStep:

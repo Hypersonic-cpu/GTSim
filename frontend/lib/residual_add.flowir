@@ -1,4 +1,4 @@
-flow.kernel @residual_add_flow schedule<explicit> target<sm90> {
+flow.kernel @residual_add_flow schedule<explicit> target<sm90> origin<@residual_add> inputs[@X, @Y] outputs[@Output] {
   static.param %ROWS : index
   static.param %WIDTH : index
   static.param %NUM_SMS : index
@@ -14,10 +14,10 @@ flow.kernel @residual_add_flow schedule<explicit> target<sm90> {
   flow.pipeline @loop %k = 0 to 1 step 1 depth(1) generation_counts_per_wave[1] {
     %x, !x_ready = flow.load_async @x @X[%cta, 0]<1xWIDTH> by %producer : tensor<1xWIDTHxbf16> scope<pipeline>
     %y, !y_ready = flow.load_async @y @Y[%cta, 0]<1xWIDTH> by %producer : tensor<1xWIDTHxbf16> scope<pipeline>
-    %x_fp32 = flow.arithmetic @x_fp32 implements<@x_fp32> reads[%x] after[@x.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
-    %y_fp32 = flow.arithmetic @y_fp32 implements<@y_fp32> reads[%y] after[@y.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
-    %add = flow.arithmetic @add implements<@add> reads[%x_fp32, %y_fp32] after[@x_fp32.complete:data, @y_fp32.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
-    %cast = flow.arithmetic @cast implements<@cast> reads[%add] after[@add.complete:data] : tensor<1xWIDTHxbf16> scope<pipeline>
+    %x_fp32 = flow.compute @x_fp32 opcode<simd.cast> reads[%x] after[@x.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
+    %y_fp32 = flow.compute @y_fp32 opcode<simd.cast> reads[%y] after[@y.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
+    %add = flow.compute @add opcode<simd.add> reads[%x_fp32, %y_fp32] after[@x_fp32.complete:data, @y_fp32.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
+    %cast = flow.compute @cast opcode<simd.cast> reads[%add] after[@add.complete:data] : tensor<1xWIDTHxbf16> scope<pipeline>
   }
   !output_done = flow.store_async @output reads[%cast] cast<bf16> to @Output[%cta, 0]<1xWIDTH> by %producer after[@cast.complete:data] scope<epilogue>
 }

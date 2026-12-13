@@ -1,4 +1,4 @@
-flow.kernel @swiglu_flow schedule<explicit> target<sm90> {
+flow.kernel @swiglu_flow schedule<explicit> target<sm90> origin<@swiglu> inputs[@X] outputs[@Output] {
   static.param %ROWS : index
   static.param %WIDTH : index
   static.param %NUM_SMS : index
@@ -14,14 +14,14 @@ flow.kernel @swiglu_flow schedule<explicit> target<sm90> {
   flow.pipeline @loop %k = 0 to 1 step 1 depth(1) generation_counts_per_wave[1] {
     %gate, !gate_ready = flow.load_async @gate @X[%cta, 0]<1xWIDTH> by %producer : tensor<1xWIDTHxbf16> scope<pipeline>
     %up, !up_ready = flow.load_async @up @X[%cta, %WIDTH]<1xWIDTH> by %producer : tensor<1xWIDTHxbf16> scope<pipeline>
-    %gate_fp32 = flow.arithmetic @gate_fp32 implements<@gate_fp32> reads[%gate] after[@gate.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
-    %negate = flow.arithmetic @negate implements<@negate> reads[%gate_fp32] after[@gate_fp32.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
-    %exp = flow.special_function @exp implements<@exp> reads[%negate] after[@negate.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
-    %one_plus = flow.arithmetic @one_plus implements<@one_plus> reads[%exp] after[@exp.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
-    %silu = flow.arithmetic @silu implements<@silu> reads[%gate_fp32, %one_plus] after[@gate_fp32.complete:data, @one_plus.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
-    %up_fp32 = flow.arithmetic @up_fp32 implements<@up_fp32> reads[%up] after[@up.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
-    %multiply = flow.arithmetic @multiply implements<@multiply> reads[%silu, %up_fp32] after[@silu.complete:data, @up_fp32.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
-    %cast = flow.arithmetic @cast implements<@cast> reads[%multiply] after[@multiply.complete:data] : tensor<1xWIDTHxbf16> scope<pipeline>
+    %gate_fp32 = flow.compute @gate_fp32 opcode<simd.cast> reads[%gate] after[@gate.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
+    %negate = flow.compute @negate opcode<simd.add> reads[%gate_fp32] after[@gate_fp32.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
+    %exp = flow.compute @exp opcode<sfu.exp> reads[%negate] after[@negate.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
+    %one_plus = flow.compute @one_plus opcode<simd.add> reads[%exp] after[@exp.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
+    %silu = flow.compute @silu opcode<sfu.divide> reads[%gate_fp32, %one_plus] after[@gate_fp32.complete:data, @one_plus.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
+    %up_fp32 = flow.compute @up_fp32 opcode<simd.cast> reads[%up] after[@up.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
+    %multiply = flow.compute @multiply opcode<simd.mul> reads[%silu, %up_fp32] after[@silu.complete:data, @up_fp32.complete:data] : tensor<1xWIDTHxfp32> scope<pipeline>
+    %cast = flow.compute @cast opcode<simd.cast> reads[%multiply] after[@multiply.complete:data] : tensor<1xWIDTHxbf16> scope<pipeline>
   }
   !output_done = flow.store_async @output reads[%cast] cast<bf16> to @Output[%cta, 0]<1xWIDTH> by %producer after[@cast.complete:data] scope<epilogue>
 }

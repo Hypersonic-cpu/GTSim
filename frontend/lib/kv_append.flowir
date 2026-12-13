@@ -1,4 +1,4 @@
-flow.kernel @kv_append_flow schedule<explicit> target<sm90> {
+flow.kernel @kv_append_flow schedule<explicit> target<sm90> origin<@kv_append> inputs[@Knew, @Vnew] outputs[@Kcache, @Vcache] {
   static.param %B : index
   static.param %KVH : index
   static.param %D : index

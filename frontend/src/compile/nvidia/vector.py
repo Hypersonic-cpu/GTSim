@@ -12,7 +12,6 @@ def select_vector(op, flow):
         else index(0)
     )
     if op.kind in (A.OpKind.COPY, A.OpKind.STORE):
-        shape = op.region.shape
         leading = None  # Filled from the declaration by the target-region pass.
         dtype = op.results[0].dtype if op.results else op.cast
         dependencies = op.dependencies
@@ -62,35 +61,8 @@ def select_vector(op, flow):
             )
         )
     else:
-        math = op.math
-        opcode, resource = A.NativeOpcode.ADD, A.ExecutionResource.ARITHMETIC
-        if math.category == A.OperationClass.COLLECTIVE:
-            opcode, resource = A.NativeOpcode.SHUFFLE, A.ExecutionResource.SHUFFLE
-        elif not op.operands and math.category == A.OperationClass.ARITHMETIC:
-            opcode = A.NativeOpcode.FILL
-        elif math.category == A.OperationClass.SPECIAL_FUNCTION:
-            opcode = {
-                A.SpecialFunction.EXPONENTIAL: A.NativeOpcode.EXP,
-                A.SpecialFunction.LOGARITHMIC: A.NativeOpcode.LOG,
-                A.SpecialFunction.ROOT: A.NativeOpcode.RSQRT,
-                A.SpecialFunction.TRIGONOMETRIC: A.NativeOpcode.SIN,
-            }[math.cost]
-            resource = A.ExecutionResource.SPECIAL_FUNCTION
-        elif math.category == A.OperationClass.REDUCTION:
-            opcode = (
-                A.NativeOpcode.REDUCE_SUM
-                if math.cost == A.ReductionKind.SUM
-                else A.NativeOpcode.REDUCE_MAX
-            )
-        elif math.category == A.OperationClass.CONVERT:
-            opcode = A.NativeOpcode.CAST
-        elif math.cost == A.ArithmeticCost.MULTIPLY:
-            opcode = A.NativeOpcode.MUL
-        elif math.cost == A.ArithmeticCost.DIVIDE:
-            opcode, resource = (
-                A.NativeOpcode.DIVIDE,
-                A.ExecutionResource.SPECIAL_FUNCTION,
-            )
+        opcode = op.compute_opcode
+        resource = opcode.compute_resource
         steps.append(
             A.NativeStep(
                 opcode,

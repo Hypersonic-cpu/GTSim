@@ -38,15 +38,6 @@ def check(value, expected=None, location="IR"):
                 hints[field.name],
                 f"{location}.{field.name}",
             )
-        if isinstance(value, A.MathOperation):
-            subtypes = {
-                A.OperationClass.ARITHMETIC: A.ArithmeticCost,
-                A.OperationClass.SPECIAL_FUNCTION: A.SpecialFunction,
-                A.OperationClass.REDUCTION: A.ReductionKind,
-                A.OperationClass.COLLECTIVE: A.CollectiveKind,
-            }
-            cost_type = subtypes.get(value.category, type(None))
-            if type(value.cost) is not cost_type:
-                raise ValueError(
-                    f"{location}: incompatible operation category and cost subtype"
-                )
+        if isinstance(value, A.FlowOp) and value.kind == A.OpKind.COMPUTE:
+            if value.compute_opcode is None or value.compute_opcode.compute_resource is None:
+                raise ValueError(f"{location}: expected a compute opcode")

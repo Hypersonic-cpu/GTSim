@@ -16,7 +16,6 @@ class FlashAccelBarrierTests(unittest.TestCase):
         flow = compile_program(
             root / "asm/qwen3/flash-accel/one_block.progir",
             json.loads((root / "asm/qwen3/b1.json").read_text()),
-            list((root / "lib").glob("*.algoir")),
             list((root / "lib").glob("*.flowir")),
         )
         flow = replace(
@@ -103,7 +102,7 @@ class FlashAccelBarrierTests(unittest.TestCase):
   prog.tensor @C : tensor<1x4096xbf16> storage<HBM>
   prog.stream @compute ordered {
     %C, !done = prog.launch @project
-        callee<@small_m_gemm> implementation<@small_m_gemm_flow>
+        implementation<@small_m_gemm_flow>
         inputs[@A, @B] outputs[@C]
         attrs{M=1, N=4096, K=16, NUM_SMS=1}
     prog.synchronize @compute after[!done]
@@ -117,7 +116,6 @@ class FlashAccelBarrierTests(unittest.TestCase):
             flow = compile_program(
                 source,
                 {},
-                list((root / "lib").glob("*.algoir")),
                 list((root / "lib").glob("*.flowir")),
             )
         flow = replace(
