@@ -1,0 +1,11 @@
+version: 1
+builder: glm5.synthetic_decode
+parameters:
+  model: configs/software/glm5/model.json
+  first_layer: 6
+  layers: 1
+  layout: packed_fp8
+  sms: 132
+  selector_cost:
+    scans: 2
+    refinement: 0

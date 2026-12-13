@@ -73,6 +73,56 @@ def trace_window(options, inputs):
     }
 
 
+def synthetic_decode(options, inputs, execution):
+    from workload.glm5 import build, synthetic_decode_inputs
+    from workload.glm5_trace import load_model, sha256
+
+    options = mapping(options, "software.parameters", {
+        "model", "first_layer", "layers", "layout", "index_layout", "sms",
+        "selector_cost",
+    })
+    execution = mapping(execution, "execution", {
+        "phase", "batch_size", "initial_context_length", "steps",
+    })
+    if (execution.get("phase"), execution.get("batch_size"), execution.get("steps")) != (
+        "decode", 1, 1
+    ):
+        raise ValueError("glm5.synthetic_decode supports one request and one decode step")
+    inputs = mapping(inputs, "inputs", {"attention_selection", "expert_routing"})
+    seeds = []
+    for name in ("attention_selection", "expert_routing"):
+        spec = mapping(inputs[name], name, {"provider", "distribution", "seed"})
+        if (spec.get("provider"), spec.get("distribution")) != ("synthetic", "uniform"):
+            raise ValueError(f"{name} requires a uniform synthetic provider")
+        seeds.append(spec["seed"])
+    selector = mapping(options["selector_cost"], "selector_cost", {"scans", "refinement"})
+    model_path = Path(options["model"])
+    model = load_model(model_path)
+    first, count, sms = (options[name] for name in ("first_layer", "layers", "sms"))
+    history = execution["initial_context_length"]
+    scans, refinement = selector["scans"], selector["refinement"]
+    if (any(type(n) is not int for n in (first, count, sms, history, scans, refinement))
+        or min(first, history, refinement) < 0 or min(count, sms, scans) < 1
+        or first + count > model["num_hidden_layers"]):
+        raise ValueError("invalid synthetic decode geometry or selector cost")
+    layers = list(range(first, first + count))
+    trace, routes, digest = synthetic_decode_inputs(
+        model, layers, history, *seeds, scans, refinement
+    )
+    program, params = build(
+        model, trace, routes, layers, 0, 1, options["layout"],
+        options.get("index_layout", "fp8"), "HBM", sms,
+    )
+    return program, params, {
+        "phase": "decode",
+        "model_sha256": sha256(model_path),
+        "layers": layers,
+        "positions": params["POSITIONS"],
+        "selection_sha256": digest,
+        "selector_cost": selector,
+    }
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("experiment", type=Path)
@@ -81,7 +131,9 @@ def main():
     cli.add_argument("--compile-only", action="store_true")
     args = cli.parse_args()
     try:
-        config = declaration(args.experiment, {"software", "hardware", "placement", "inputs"})
+        config = declaration(args.experiment, {
+            "software", "hardware", "placement", "inputs", "execution",
+        })
         software = declaration(Path(config["software"]), {"program", "builder", "parameters"})
         hardware = mapping(config["hardware"], "hardware", {"architecture", "memory"})
         parameters = software.get("parameters", {})
@@ -94,14 +146,21 @@ def main():
         generated = None
         workload = {}
         if "builder" in software:
-            if software["builder"] != "glm5.trace_window":
+            if software["builder"] == "glm5.trace_window":
+                if "execution" in config:
+                    raise ValueError("a trace window defines its execution through parameters")
+                generated, parameters, workload = trace_window(parameters, config.get("inputs", {}))
+            elif software["builder"] == "glm5.synthetic_decode":
+                generated, parameters, workload = synthetic_decode(
+                    parameters, config.get("inputs", {}), config.get("execution", {})
+                )
+            else:
                 raise ValueError(f"unknown workload builder: {software['builder']}")
-            generated, parameters, workload = trace_window(parameters, config.get("inputs", {}))
             source = args.out / "workload.progir"
         else:
             source = Path(software["program"])
-            if "inputs" in config:
-                raise ValueError("a fixed program supplies its inputs through parameters")
+            if config.keys() & {"inputs", "execution"}:
+                raise ValueError("a fixed program supplies inputs and execution through parameters")
         architecture = Path(hardware["architecture"])
         memory = Path(hardware["memory"])
         files = (architecture, memory, args.runner) if generated is not None else (
@@ -127,6 +186,8 @@ def main():
         "hardware": hardware,
         "placement": placements,
         "workload": workload,
+        "execution": config.get("execution"),
+        "inputs": config.get("inputs"),
         "revision": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
         "dependencies": subprocess.check_output(
             ["git", "submodule", "status", "--recursive"], text=True

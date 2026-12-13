@@ -5,9 +5,46 @@ import json
 import numpy as np
 
 from .glm5_bind import indexer_parameters, parameters
-from .glm5_trace import source_layer
+from .glm5_trace import SelectionTrace, source_layer
+from .selection import selection_digest, uniform_ids
 
 ATTENTION_SPLITS = 8
+
+
+def synthetic_decode_inputs(model, layers, history, attention_seed, router_seed,
+                            radix_scans, refinement):
+    """Inputs for one decode step of one request, with explicit selector cost."""
+    topk = model["index_topk"]
+    if not topk <= history + 1 <= model["max_position_embeddings"]:
+        raise ValueError("decode history cannot support the requested Top-K or model context")
+    sources = sorted({source_layer(model, layer) for layer in layers})
+    records = []
+    ids = []
+    for layer in sources:
+        chosen = uniform_ids(attention_seed, "attention", 0, 0, layer, 0,
+                             0, history + 1, topk)
+        ids.append([chosen])
+        records.append(["attention", 0, 0, layer, 0, chosen])
+    routes = {}
+    for layer in layers:
+        if layer < model["first_k_dense_replace"]:
+            continue
+        chosen = uniform_ids(router_seed, "router", 0, 0, layer, 0,
+                             0, model["n_routed_experts"], model["num_experts_per_tok"])
+        routes[layer] = np.array([chosen], dtype=np.int32)
+        records.append(["router", 0, 0, layer, 0, chosen])
+    shape = (len(sources), 1)
+    trace = SelectionTrace(
+        {"context_length": history + 1, "inference_stage": "decode"},
+        np.array(sources, dtype=np.int32),
+        np.array([history], dtype=np.int32),
+        np.array(ids, dtype=np.int32),
+        np.zeros(shape, dtype=np.int32),
+        np.full(shape, history + 1, dtype=np.int32),
+        np.full(shape, radix_scans, dtype=np.int32),
+        np.full(shape, refinement, dtype=np.int32),
+    )
+    return trace, routes, selection_digest(records)
 
 
 class Program:
@@ -318,7 +355,8 @@ def build(model, trace, routes, layers, row, queries, layout, index_layout, tier
     positions = trace.positions[window].tolist()
     if positions != list(range(positions[0], positions[0]+queries)):
         raise ValueError("KV staging requires consecutive query positions")
-    program = Program("glm5_prefill_window")
+    phase = trace.metadata["inference_stage"]
+    program = Program("glm5_decode" if phase == "decode" else "glm5_prefill_window")
     h, hq, topk = (model[key] for key in ("hidden_size", "num_attention_heads", "num_experts_per_tok"))
     program.parameter("POSITIONS", "index_list", positions)
     program.parameter("HEAD_IDS", "index_list", list(range(hq))*queries)
