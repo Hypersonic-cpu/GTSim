@@ -1,0 +1,23 @@
+version: 1
+program: frontend/asm/glm5/sparse_attention.progir
+tensor_roles:
+  KV: main_kv_history
+parameters:
+  QUERIES: 1
+  CONTEXT: 512
+  HQ: 64
+  KV_RANK: 512
+  ROPE: 64
+  QK_SCALE_DIM: 256
+  ENTRY_BYTES: 656
+  TOPK: 64
+  IDS: [
+    3, 4, 23, 37, 40, 47, 49, 55, 58, 76, 78, 85, 87, 94, 102, 107,
+    119, 122, 140, 155, 157, 163, 166, 167, 186, 206, 208, 211, 230, 250, 253, 255,
+    260, 273, 283, 304, 307, 320, 324, 342, 344, 345, 352, 355, 365, 374, 380, 395,
+    407, 425, 428, 444, 446, 452, 456, 458, 464, 465, 471, 478, 483, 494, 501, 506
+  ]
+  S: 2
+  TILE: 32
+  STAGES: 2
+  NUM_SMS: 132

@@ -31,7 +31,7 @@ def write_json(path, value):
 
 
 def trace_window(options, inputs):
-    from workload.glm5 import build, read_routes
+    from workload.glm5 import assemble, read_routes
     from workload.glm5_trace import load_model, load_trace, sha256
 
     options = mapping(options, "software.parameters", {
@@ -60,11 +60,12 @@ def trace_window(options, inputs):
         raise ValueError("layer and row starts must be nonnegative and counts positive")
     layers = list(range(first, first + count))
     routes, _ = read_routes(files["expert_routing"], model, layers, row, queries)
-    program, params = build(
+    program, output = assemble(
         model, trace, routes, layers, row, queries, options["layout"],
         options.get("index_layout", "fp8"), "HBM", sms,
     )
-    return program, params, {
+    params = program.bindings()
+    return program.render(output), params, program.roles, {
         "phase": "prefill_replay",
         "model_sha256": sha256(model_path),
         "input_sha256": {name: sha256(path) for name, path in files.items()},
@@ -74,7 +75,7 @@ def trace_window(options, inputs):
 
 
 def synthetic_decode(options, inputs, execution):
-    from workload.glm5 import build, synthetic_decode_inputs
+    from workload.glm5 import assemble, synthetic_decode_inputs
     from workload.glm5_trace import load_model, sha256
 
     options = mapping(options, "software.parameters", {
@@ -109,11 +110,12 @@ def synthetic_decode(options, inputs, execution):
     trace, routes, digest = synthetic_decode_inputs(
         model, layers, history, *seeds, scans, refinement
     )
-    program, params = build(
+    program, output = assemble(
         model, trace, routes, layers, 0, 1, options["layout"],
         options.get("index_layout", "fp8"), "HBM", sms,
     )
-    return program, params, {
+    params = program.bindings()
+    return program.render(output), params, program.roles, {
         "phase": "decode",
         "model_sha256": sha256(model_path),
         "layers": layers,
@@ -134,7 +136,9 @@ def main():
         config = declaration(args.experiment, {
             "software", "hardware", "placement", "inputs", "execution",
         })
-        software = declaration(Path(config["software"]), {"program", "builder", "parameters"})
+        software = declaration(Path(config["software"]), {
+            "program", "builder", "parameters", "tensor_roles",
+        })
         hardware = mapping(config["hardware"], "hardware", {"architecture", "memory"})
         parameters = software.get("parameters", {})
         if isinstance(parameters, str):
@@ -145,13 +149,18 @@ def main():
             raise ValueError("software requires exactly one of program and builder")
         generated = None
         workload = {}
+        roles = mapping(software.get("tensor_roles", {}), "software.tensor_roles")
         if "builder" in software:
+            if roles:
+                raise ValueError("a workload builder declares the tensor roles")
             if software["builder"] == "glm5.trace_window":
                 if "execution" in config:
                     raise ValueError("a trace window defines its execution through parameters")
-                generated, parameters, workload = trace_window(parameters, config.get("inputs", {}))
+                generated, parameters, roles, workload = trace_window(
+                    parameters, config.get("inputs", {})
+                )
             elif software["builder"] == "glm5.synthetic_decode":
-                generated, parameters, workload = synthetic_decode(
+                generated, parameters, roles, workload = synthetic_decode(
                     parameters, config.get("inputs", {}), config.get("execution", {})
                 )
             else:
@@ -169,6 +178,14 @@ def main():
         for path in files:
             if not path.is_file():
                 raise ValueError(f"missing required file: {path}")
+        by_role = {}
+        for name, role in roles.items():
+            if role in placements:
+                by_role[name] = placements[role]
+        placements = {
+            **by_role,
+            **{name: tier for name, tier in placements.items() if name not in roles.values()},
+        }
     except (KeyError, TypeError, ValueError, OSError, yaml.YAMLError) as error:
         cli.error(str(error))
 
@@ -177,14 +194,17 @@ def main():
         source.write_text(generated)
     parameter_file = args.out / "parameters.json"
     placement_file = args.out / "placement.json"
+    roles_file = args.out / "tensor_roles.json"
     write_json(parameter_file, parameters)
     write_json(placement_file, placements)
+    write_json(roles_file, roles)
     write_json(args.out / "resolved_config.json", {
         "version": 1,
         "program": str(source),
         "parameters": parameters,
         "hardware": hardware,
         "placement": placements,
+        "tensor_roles": roles,
         "workload": workload,
         "execution": config.get("execution"),
         "inputs": config.get("inputs"),
@@ -198,6 +218,7 @@ def main():
         "--source", str(source), "--params", str(parameter_file),
         "--architecture", str(architecture), "--memory", str(memory),
         "--tensor-placements", str(placement_file),
+        "--tensor-roles", str(roles_file),
         "--runner", str(args.runner), "--out", str(args.out),
     ]
     if args.compile_only:

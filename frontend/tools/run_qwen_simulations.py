@@ -303,6 +303,7 @@ def run_streaming_interface(
         "launch_overhead_cycles": plan.launch_overhead_cycles,
         "measure_memory_operations": (producer_options or {}).get("measure_memory_operations", []),
         "hbf_read_contexts": (producer_options or {}).get("hbf_read_contexts", {}),
+        "tensor_roles": (producer_options or {}).get("tensor_roles", {}),
         "max_frame": args.max_frame,
         "runner_sha256": sha(args.runner),
         "max_cycles": args.max_cycles,
@@ -477,6 +478,7 @@ def main(argv=None):
     )
     parser.add_argument("--tensor-layouts", type=Path)
     parser.add_argument("--tensor-placements", type=Path)
+    parser.add_argument("--tensor-roles", type=Path)
     parser.add_argument("--focus-launch")
     parser.add_argument("--focus-expert", type=int)
     parser.add_argument("--max-cycles", type=int)
@@ -491,6 +493,9 @@ def main(argv=None):
     if not 0 < args.max_frame <= 0xFFFFFFFF:
         parser.error("--max-frame must be in [1, 4294967295]")
     contexts = json.loads(args.hbf_read_contexts.read_text()) if args.hbf_read_contexts else {}
+    roles = json.loads(args.tensor_roles.read_text()) if args.tensor_roles else {}
+    if not isinstance(roles, dict) or any(not isinstance(role, str) or not role for role in roles.values()):
+        parser.error("--tensor-roles requires a mapping from tensor names to nonempty roles")
     if not isinstance(contexts, dict) or any(
         not isinstance(pair, list) or len(pair) != 2
         or any(type(value) is not int or not 0 <= value < 2**64 for value in pair)
@@ -645,6 +650,7 @@ def main(argv=None):
         producer_options={
             "measure_memory_operations": args.measure_memory_operation,
             "hbf_read_contexts": contexts,
+            "tensor_roles": roles,
         },
     )
 

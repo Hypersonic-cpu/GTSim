@@ -1,0 +1,7 @@
+version: 1
+software: configs/software/glm5/sparse_mla_probe.yaml
+hardware:
+  architecture: configs/v0.1.0/h100-sxm.yaml
+  memory: configs/memconf/glm5/hbf-ready.yaml
+placement:
+  main_kv_history: HBF

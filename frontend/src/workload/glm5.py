@@ -52,13 +52,15 @@ class Program:
         self.name = name
         self.parameters = {}
         self.tensors = {}
+        self.roles = {}
         self.launches = []
 
     def parameter(self, name, dtype, value):
         self.parameters[name] = (dtype, value)
         return "%" + name
 
-    def tensor(self, name, rows, cols, dtype="bf16", tier="HBM", external=False):
+    def tensor(self, name, rows, cols, dtype="bf16", tier="HBM", external=False,
+               role="activations"):
         if name in self.tensors:
             raise ValueError(f"Duplicate tensor: {name}")
         qualifiers = " external readonly" if external else ""
@@ -66,6 +68,7 @@ class Program:
             f"  prog.tensor @{name} : tensor<{rows}x{cols}x{dtype}>"
             f" storage<{tier}>{qualifiers}"
         )
+        self.roles[name] = role
 
     def launch(self, name, op, inputs, outputs, implementation=None, **attrs):
         out = ", ".join([*("%" + tensor for tensor in outputs), f"!{name}_done"])
@@ -118,14 +121,14 @@ class GlmBlock:
     def add(self, label, op, inputs, outputs, **attrs):
         self.p.launch(self.name(label), op, inputs, outputs, NUM_SMS=self.sms, **attrs)
 
-    def temp(self, label, rows, cols, dtype="bf16"):
+    def temp(self, label, rows, cols, dtype="bf16", role="activations"):
         name = self.name(label)
-        self.p.tensor(name, rows, cols, dtype=dtype)
+        self.p.tensor(name, rows, cols, dtype=dtype, role=role)
         return name
 
-    def external(self, label, rows, cols, dtype="bf16", tier="HBM"):
+    def external(self, label, rows, cols, dtype="bf16", tier="HBM", role="weights"):
         name = self.name(label)
-        self.p.tensor(name, rows, cols, dtype=dtype, tier=tier, external=True)
+        self.p.tensor(name, rows, cols, dtype=dtype, tier=tier, external=True, role=role)
         return name
 
     def gemm(self, label, x, rows, k, n):
@@ -170,8 +173,8 @@ class GlmBlock:
         self.add(label, "join_rows", [a, b], [output], ROWS=rows, LEFT=left, RIGHT=right)
         return output
 
-    def append(self, label, x, width, size, quant_channels, scale_groups):
-        staged = self.temp(label, self.b, size//4, "int32")
+    def append(self, label, x, width, size, quant_channels, scale_groups, role):
+        staged = self.temp(label, self.b, size//4, "int32", role=role)
         self.add(label, "mla_kv_append", [x], [staged], ROWS=self.b, WIDTH=width,
                  ENTRY_BYTES=size, QUANT_CHANNELS=quant_channels, SCALE_GROUPS=scale_groups)
         return staged
@@ -193,7 +196,8 @@ class GlmBlock:
         kv = self.join("current_kv", latent, self.latent, kv_rope, self.rope, self.b)
         quant, scales = {"bf16": (0, 0), "packed_fp8": (self.latent, self.latent//128),
                          "raw_fp8": (width, 0)}[self.layout]
-        staged = self.append("kv_append", kv, width, self.a["ENTRY_BYTES"], quant, scales)
+        staged = self.append("kv_append", kv, width, self.a["ENTRY_BYTES"],
+                             quant, scales, "main_kv_append")
         return q_a, q, staged
 
     def prepare_index_rows(self, label, x, heads, dim):
@@ -213,11 +217,12 @@ class GlmBlock:
         key = self.prepare_index_rows("index_k", key, 1, dim)
         packed = cfg["INDEX_BYTES"] != 2*dim
         staged = self.append("index_k_append", key, dim, cfg["INDEX_BYTES"],
-                             dim if packed else 0, dim//128 if packed else 0)
+                             dim if packed else 0, dim//128 if packed else 0,
+                             "index_key_append")
         weights = self.gemm("index_weights", x, self.b, self.h, heads)
         context = self.a["CONTEXT"]
         history = self.external("index_history", context, cfg["INDEX_BYTES"]//4,
-                                "int32", self.tier)
+                                "int32", self.tier, "index_key_history")
         score = self.temp("index_scores", self.b, context, "fp32")
         indices = self.temp("indices", self.b, self.a["TOPK"], "int32")
         attr = {key: cfg[key] for key in ("INDEX_HEADS", "INDEX_DIM", "INDEX_BYTES", "SCORE_TILE")}
@@ -234,7 +239,7 @@ class GlmBlock:
     def attend(self, q, staged, indices, static_ids):
         a = self.a
         history = self.external("kv_history", a["CONTEXT"], a["ENTRY_BYTES"]//4,
-                                "int32", self.tier)
+                                "int32", self.tier, "main_kv_history")
         prows = self.b*self.hq*a["S"]
         partial = self.temp("partial", prows, self.latent, "fp32")
         lse = self.temp("lse", prows, 1, "fp32")
@@ -346,7 +351,7 @@ def read_routes(path, model, layers, first_row, queries):
     return result, meta
 
 
-def build(model, trace, routes, layers, row, queries, layout, index_layout, tier, sms):
+def assemble(model, trace, routes, layers, row, queries, layout, index_layout, tier, sms):
     if not layers or layers != list(range(layers[0], layers[-1]+1)):
         raise ValueError("Select a contiguous layer interval")
     if source_layer(model, layers[0]) != layers[0]:
@@ -382,4 +387,11 @@ def build(model, trace, routes, layers, row, queries, layout, index_layout, tier
         ffn = (block.dense_ffn("dense", ffn_in, model["intermediate_size"])
                if layer < model["first_k_dense_replace"] else block.moe(ffn_in, routes[layer]))
         x = block.residual("output", y, ffn)
-    return program.render(x), program.bindings()
+    return program, x
+
+
+def build(model, trace, routes, layers, row, queries, layout, index_layout, tier, sms):
+    program, output = assemble(
+        model, trace, routes, layers, row, queries, layout, index_layout, tier, sms
+    )
+    return program.render(output), program.bindings()

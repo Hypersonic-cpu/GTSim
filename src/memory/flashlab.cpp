@@ -290,10 +290,14 @@ public:
     }
     void preload_tensor(const TensorMetadata& tensor, std::uint64_t bytes) override {
         preload_region(tensor.global_base_address, bytes, tensor.read_only);
-        if (online_config_.enabled && std::any_of(
+        if (!online_config_.enabled || !online_config_.kv_cache_bytes_per_stack)
+            return;
+        const bool cacheable = tensor.role.empty() ? std::any_of(
                 online_config_.cache_tensor_suffixes.begin(),
                 online_config_.cache_tensor_suffixes.end(),
-                [&](const auto& suffix) { return tensor.name.ends_with(suffix); })) {
+                [&](const auto& suffix) { return tensor.name.ends_with(suffix); })
+            : tensor.role == "main_kv_history";
+        if (cacheable) {
             cacheable_regions_.emplace_back(tensor.global_base_address,
                                             tensor.global_base_address + bytes);
         }

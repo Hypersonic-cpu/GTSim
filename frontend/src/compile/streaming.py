@@ -240,9 +240,12 @@ class ExecutionIRProducer:
             **({"measure_memory_operations": self.options["measure_memory_operations"]}
                if self.options.get("measure_memory_operations") else {}),
         )
+        roles = self.options.get("tensor_roles", {})
         for tensor in self.plan.tensors:
+            role = roles.get(tensor["name"])
             writer.send(
-                "TensorDef", **{k: v for k, v in tensor.items() if k != "record"}
+                "TensorDef", **{k: v for k, v in tensor.items() if k != "record"},
+                **({"role": role} if role else {}),
             )
         contexts = self.options.get("hbf_read_contexts", {})
         for launch in self.plan.launches:

@@ -30,6 +30,7 @@ struct TensorDefWire {
     std::string dtype, tier;
     bool preloaded{}, read_only{};
     std::optional<TileMajorLayout> tile_major;
+    std::string role;
 };
 struct LaunchDefWire {
     std::string id, stream_id;
@@ -283,7 +284,7 @@ void StreamingProgramRunner::receive_program_manifest() {
                            TensorMetadata{wire.id, wire.name, 0, wire.shape,
                                           wire.strides, dtype, tier,
                                           wire.preloaded, wire.read_only,
-                                          wire.tile_major});
+                                          wire.tile_major, wire.role});
             const auto& allocated = registry_.at(wire.id);
             timing_.tensor_addresses[wire.tier].emplace(
                 wire.name, allocated.global_base_address);

@@ -192,6 +192,7 @@ struct TensorMetadata {
     bool preloaded{false};
     bool read_only{false};
     std::optional<TileMajorLayout> tile_major{};
+    std::string role{};
 
     std::uint64_t byte_size() const {
         if (shape.size() != strides.size()) {
