@@ -3,6 +3,7 @@
 #include <stdexcept>
 #include <iostream>
 #include <set>
+#include <host/static_read_controller.hpp>
 #include <physical/simulation_session.hpp>
 #include <physical/hbf/hbf_device.hpp>
 #include <hbf_eventlab/runtime/simulation_session.hpp>
@@ -357,6 +358,69 @@ void flash_raw_temporal_contract() {
     check(device.raw_page(2,14).has_value(),"retirement lost live raw page");
 }
 
+namespace {
+using OnlineStatic = hbfsim::host::StaticReadController;
+
+f::SimulationSessionConfig static_read_media() {
+    f::SimulationSessionConfig media;
+    media.enable_hbm = false;
+    media.hbf.host.mapping_mode = hbfsim::host::MappingMode::RawPhysical;
+    auto& d = media.hbf.device;
+    d.stacks = 1;
+    d.channels_per_stack = 1;
+    d.planes_per_die = 16;
+    d.grouped_geometry = true;
+    d.blocks_per_plane = 8;
+    media.static_hbf_blocks_per_plane = 1;
+    return media;
+}
+
+void flash_online_static_contract() {
+    const auto run = [](bool ready_plane) {
+        f::SimulationSession media(static_read_media());
+        OnlineStatic reads(media, {.stacks=1, .dies=1, .planes_per_die=16,
+                                   .ready_plane=ready_plane});
+        check(reads.submit(1, 0, 128, false, 0), "initial plane read rejected");
+        check(reads.submit(2, 128, 128, false, 0), "same-page read rejected");
+        check(reads.step(0).empty(), "static media completed before sense");
+        check(reads.submit(3, 16 * 4096, 128, false, 1), "busy-plane read rejected");
+        check(reads.submit(4, 4096, 128, false, 1), "ready-plane read rejected");
+        std::map<std::uint64_t, double> finish;
+        for (const auto& result : reads.step(15000)) finish.emplace(result.id, result.finish_ns);
+        check(finish.size() == 4 && reads.pending() == 0, "static read lost a response");
+        check(reads.stats(0).merged == 1 && reads.stats(0).senses == 3,
+              "same-page consumers did not share the physical sense");
+        check(finish.at(3) >= finish.at(1) + 3900, "same plane issued overlapping senses");
+        return finish.at(4);
+    };
+    check(run(true) + 3000 < run(false), "ready plane did not bypass FIFO head of line");
+
+    f::SimulationSession media(static_read_media());
+    OnlineStatic reads(media, {.stacks=1, .dies=1, .planes_per_die=16,
+                               .channel_pending=1, .kv_cache_bytes=16 * 4096});
+    check(reads.submit(1, 0, 64, false, 0), "noncacheable request rejected");
+    check(!reads.submit(2, 16 * 4096, 64, false, 0), "channel accepted above capacity");
+    check(reads.step(10000).size() == 1, "noncacheable read did not drain");
+    for (std::uint64_t page = 0; page < 16; ++page) {
+        const double start = (1 + page) * 10000;
+        check(reads.submit(10 + page, page * 4096, 64, true, start), "cache fill rejected");
+        check(reads.step(start + 9999).size() == 1, "cache fill did not drain");
+    }
+    reads.context(1, 1);
+    check(reads.submit(30, 16 * 4096, 64, true, 170000), "first reference rejected");
+    check(reads.step(179999).size() == 1, "bypassed read did not finish");
+    check(reads.stats(0).bypasses == 1, "first cold reference evicted a historical page");
+    check(reads.submit(31, 16 * 4096, 64, true, 180000), "second reference rejected");
+    check(reads.step(189999).size() == 1, "second reference did not finish");
+    check(reads.stats(0).evictions == 1, "second reference did not admit the new page");
+    reads.context(2, 2);
+    check(reads.submit(32, 16 * 4096 + 128, 64, true, 190000), "cache hit rejected");
+    const auto hit = reads.step(190100);
+    check(hit.size() == 1 && hit[0].id == 32 && reads.stats(0).cache_hits == 1,
+          "admitted page did not persist across layer contexts");
+}
+} // namespace
+
 int main() {
     flash_raw_temporal_contract();
     flash_group_native_contract();
@@ -370,6 +434,7 @@ int main() {
     flash_sram_native_contract();
     shared_sram_adapter_contract(HBFBackend::FlashLab);
     shared_sram_adapter_contract(HBFBackend::EventLab);
+    flash_online_static_contract();
     flash_frontier_contract(false);
     flash_frontier_contract(true);
     for(auto kind:{HBFBackend::HBFine,HBFBackend::EventLab,HBFBackend::FlashLab}) {

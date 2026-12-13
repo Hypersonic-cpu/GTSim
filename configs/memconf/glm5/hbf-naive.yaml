@@ -1,0 +1,56 @@
+# FlashLab online FIFO baseline with the KV cache disabled.
+topology: Cascaded
+placement: all_hbm
+hbm:
+  backend: naive
+  model_channels: true
+  stacks: 5
+  read_bw_GBps: 3100
+  write_max_bw_GBps: 1550
+  read_latency_cycles: 270
+  write_latency_cycles: 270
+hbf:
+  backend: flashlab
+  align_tensors_to_command_group: false
+  read_bw_GBps: 2949.12
+  write_bw_GBps: 167.77216
+  read_latency_cycles: 7920
+  write_latency_cycles: 99000
+  flashlab_online_read:
+    enabled: true
+    scheduler: fifo
+    cache_tensor_suffixes: [_kv_history, KV]
+    kv_cache_bytes_per_stack: 0
+  prefetch_engine:
+    enabled: false
+  controller:
+    geometry: grouped_planes
+    stacks: 6
+    dies_per_stack: 15
+    planes_per_die: 32
+    planes_per_command_group: 1
+    banks_per_channel: 30
+    planes_per_bank: 1
+    blocks_per_plane: 1024
+    pages_per_block: 256
+    read_target_GBps_per_stack: 491.52
+    write_target_GBps_per_stack: 27.96202666666667
+    sense_latency_us: 4
+    program_latency_us: 50
+    erase_latency_us: 2000
+    enable_read_sram: false
+    allow_program: false
+d2dlink:
+  hbm_to_hbf:
+    bandwidth_GBps: 3072
+    latency_cycles: 10
+  gpu_to_hbm:
+    bandwidth_GBps: 7680
+    latency_cycles: 10
+address_layout:
+  enabled: true
+  hbm_base: 0
+  hbm_capacity_bytes: 85899345920
+  hbf_base: 85899345920
+  hbf_capacity_bytes: 3092376453120
+  hbm_allocation_offset: 0

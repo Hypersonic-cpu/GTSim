@@ -202,6 +202,13 @@ def main():
     ]
     if args.compile_only:
         command.append("--compile-only")
+    if "layers" in workload:
+        context_file = args.out / "hbf_read_contexts.json"
+        write_json(context_file, {
+            f"l{layer}_sparse_mla": [0, scope]
+            for scope, layer in enumerate(workload["layers"])
+        })
+        command.extend(["--hbf-read-contexts", str(context_file)])
     run_qwen_simulations.main(command)
     if not args.compile_only:
         return json.loads((args.out / "result.json").read_text())["returncode"]

@@ -1,0 +1,587 @@
+diff --git a/src/host/hbf_controller.cpp b/src/host/hbf_controller.cpp
+index d03f52e..eb0a860 100644
+--- a/src/host/hbf_controller.cpp
++++ b/src/host/hbf_controller.cpp
+@@ -9999,6 +9999,28 @@ double HbfController::schedule_read_group_page(
+         sram.finish_ns, b, nullptr, "ocp_read_response", "decoded payload");
+ }
+
++HbfController::StreamedStaticSense HbfController::stream_static_sense(
++    std::uint64_t source_page, double at_ns) {
++    const auto ppn = static_ppn_for_source_page(source_page);
++    if (blocks_.at(ppn / config_.device.pages_per_block).role != BlockRole::StaticReadOnly ||
++        config_.device.planes_per_command_group != 1 || !std::isfinite(at_ns) || at_ns < 0 ||
++        (last_issue_arrival_ns_ && at_ns < *last_issue_arrival_ns_))
++        throw std::invalid_argument("invalid online static sense");
++    last_issue_arrival_ns_ = at_ns;
++    reservation_causal_watermark_ns_ = at_ns;
++    media_->advance_cache(at_ns);
++    prune_expired_state(at_ns);
++    seed_media_image();
++    StreamedStaticSense timing{};
++    timing.data_ready_ns = schedule_read_page(
++        ppn, at_ns, timing.work, nullptr, TransactionSource::User,
++        HeatmapTrafficSource::Direct, ReadPayloadRoute::DeviceDram, 0, nullptr,
++        false, &timing);
++    ++stats_.page_reads;
++    stats_.physical_read_bytes += config_.device.page_size_bytes;
++    return timing;
++}
++
+ double HbfController::schedule_read_page(
+     std::uint64_t ppn,
+     double earliest_ns,
+@@ -10009,7 +10031,8 @@ double HbfController::schedule_read_page(
+     ReadPayloadRoute route,
+     std::uint64_t external_payload_bytes,
+     double* decoded_ready_ns,
+-    bool thermally_preadmitted) {
++    bool thermally_preadmitted,
++    StreamedStaticSense* streamed_sense) {
+     earliest_ns = std::max(earliest_ns, media_->read_ready(ppn));
+     const auto addr = decode_ppn(ppn);
+     auto& logic_die = logic_dies_.at(stack_index(addr));
+@@ -10059,7 +10082,7 @@ double HbfController::schedule_read_page(
+     ScheduledTransfer lane_transfer;
+     ScheduledTransfer page_buffer;
+     double media_start = tsu.finish_ns, sense_done = tsu.finish_ns;
+-    if (config_.device.grouped_geometry) {
++    if (config_.device.grouped_geometry && !streamed_sense) {
+         const auto width = config_.device.planes_per_command_group;
+         const auto first_plane = addr.plane-addr.plane%width;
+         auto cursor = tsu.finish_ns;
+@@ -10226,7 +10249,7 @@ double HbfController::schedule_read_page(
+     }
+     lane.busy_ns += lane_ns;
+     lane.read_count++;
+-    if (!config_.device.grouped_geometry) {
++    if (!config_.device.grouped_geometry || streamed_sense) {
+         record_plane_media_busy(plane, media_start, sense_done);
+         plane.read_count++;
+     }
+@@ -10346,6 +10369,10 @@ double HbfController::schedule_read_page(
+     if (decoded_ready_ns != nullptr) {
+         *decoded_ready_ns = sram.finish_ns;
+     }
++    if (streamed_sense) {
++        streamed_sense->array_start_ns = media_start;
++        streamed_sense->array_finish_ns = sense_done;
++    }
+     if (route == ReadPayloadRoute::DeviceDram) return sram.finish_ns;
+     if (route == ReadPayloadRoute::MappingBuffer && local_metadata)
+         return mapping_memory_transfer(addr.stack, config_.device.page_size_bytes,
+diff --git a/src/host/hbf_controller.hpp b/src/host/hbf_controller.hpp
+index f771c23..2909b97 100644
+--- a/src/host/hbf_controller.hpp
++++ b/src/host/hbf_controller.hpp
+@@ -826,6 +826,12 @@ class HbfController {
+         double data_ready_ns = 0.0);
+     void prepopulate_raw_media_page(std::uint64_t byte_address);
+ public:
++    struct StreamedStaticSense {
++        double array_start_ns, array_finish_ns, data_ready_ns;
++        Breakdown work;
++    };
++    // Caller owns the online read queue and host egress for this read-only path.
++    [[nodiscard]] StreamedStaticSense stream_static_sense(std::uint64_t source_page, double at_ns);
+     [[nodiscard]] HbfAddress static_location(std::uint64_t address) const {
+         return decode_ppn(static_ppn_for_source_page(address / config_.device.page_size_bytes));
+     }
+@@ -2426,7 +2432,8 @@ private:
+         ReadPayloadRoute route,
+         std::uint64_t external_payload_bytes,
+         double* decoded_ready_ns = nullptr,
+-        bool thermally_preadmitted = false);
++        bool thermally_preadmitted = false,
++        StreamedStaticSense* streamed_sense = nullptr);
+
+     [[nodiscard]] std::vector<PageRunSpan> static_page_run_spans(
+         std::uint64_t first_source_page,
+diff --git a/src/host/static_read_controller.hpp b/src/host/static_read_controller.hpp
+new file mode 100644
+index 0000000..58bcb34
+--- /dev/null
++++ b/src/host/static_read_controller.hpp
+@@ -0,0 +1,424 @@
++#pragma once
++
++#include "physical/simulation_session.hpp"
++
++#include <algorithm>
++#include <bit>
++#include <deque>
++#include <functional>
++#include <limits>
++#include <queue>
++#include <set>
++#include <stdexcept>
++#include <tuple>
++#include <utility>
++#include <unordered_map>
++#include <vector>
++
++namespace hbfsim::host {
++
++// Online controller for immutable 4 KiB pages. Physical NAND reservations
++// live in the HBF media model. This controller owns command admission,
++// outstanding misses, cache residency and the decoded-payload egress port.
++class StaticReadController {
++public:
++    struct Config {
++        unsigned stacks = 6, dies = 15, planes_per_die = 32, channels = 16;
++        unsigned channel_pending = 32, mshrs_per_stack = 1024, associativity = 16;
++        std::uint64_t queue_bytes = 256 * 1024, total_cache_bytes = 2ULL << 30,
++                      kv_cache_bytes = 0;
++        double command_interval_ns = 125, kv_latency_ns = 50,
++               kv_bandwidth_GBps = 640, transfer_bandwidth_GBps = 512;
++        bool ready_plane = false;
++    };
++
++    struct StackStats {
++        std::uint64_t cache_hits{}, cache_misses{}, merged{}, senses{},
++                      admissions{}, bypasses{}, evictions{}, rereferences{},
++                      rereference_epochs{}, noncacheable{}, queue_rejected{},
++                      channel_high_water{}, mshr_high_water{};
++        double wait_ns{}, array_ns{}, media_tail_ns{}, transfer_ns{};
++    };
++
++    struct Response {
++        std::uint64_t id;
++        double finish_ns;
++    };
++
++    StaticReadController(physical::SimulationSession& media, Config config)
++        : media_(media), config_(config), sets_(set_count(config)),
++          stacks_(config.stacks), plane_busy_ns_(config.stacks * planes_per_stack()) {
++        for (auto& stack : stacks_) {
++            stack.planes.resize(planes_per_stack());
++            stack.channels.resize(config_.channels);
++            stack.lines.resize(sets_ * config_.associativity);
++        }
++    }
++
++    void context(std::uint64_t epoch, std::uint64_t scope) {
++        if (epoch < epoch_ || scope < scope_)
++            throw std::invalid_argument("HBF read context must be monotone");
++        if ((epoch != epoch_ || scope != scope_) && !parents_.empty())
++            throw std::invalid_argument("HBF read context changed with reads outstanding");
++        epoch_ = epoch;
++        scope_ = scope;
++    }
++
++    bool submit(std::uint64_t id, std::uint64_t address, std::uint64_t size,
++                bool cacheable, double at_ns) {
++        if (!size || size > std::numeric_limits<std::uint64_t>::max() - address ||
++            parents_.contains(id))
++            throw std::invalid_argument("invalid online HBF read");
++        advance(at_ns, false);
++        struct Fragment {
++            std::uint64_t page, bytes;
++            unsigned stack, plane;
++        };
++        unsigned new_pages[32]{};
++        std::unordered_map<unsigned, unsigned> new_by_channel;
++        std::uint64_t queue_bytes[32]{};
++        std::vector<Fragment> fragments;
++        for (auto addr = address; addr < address + size;) {
++            const auto page = addr / page_bytes;
++            const auto bytes = std::min(address + size - addr, page_bytes - addr % page_bytes);
++            const auto loc = media_.hbf_static_location(page * page_bytes);
++            auto& stack = stacks_.at(loc.stack);
++            if (loc.die != 0 || loc.channel >= config_.dies || loc.plane >= config_.planes_per_die)
++                throw std::invalid_argument("online HBF requires one flash die per media channel");
++            const auto plane = loc.channel * config_.planes_per_die + loc.plane;
++            fragments.push_back({page, bytes, loc.stack, plane});
++            queue_bytes[loc.stack] += bytes;
++            if (!stack.pending.contains(page) && !(cacheable && find(stack, page))) {
++                ++new_pages[loc.stack];
++                ++new_by_channel[loc.stack * config_.channels + channel_id(plane)];
++            }
++            addr += bytes;
++        }
++        for (unsigned i = 0; i < stacks_.size(); ++i) {
++            auto& stack = stacks_[i];
++            if (queue_bytes[i] > config_.queue_bytes || new_pages[i] > config_.mshrs_per_stack)
++                throw std::invalid_argument("HBF read exceeds controller capacity");
++            if (queue_bytes[i] > config_.queue_bytes - stack.queue_bytes ||
++                new_pages[i] > config_.mshrs_per_stack - stack.pending.size()) {
++                ++stack.stats.queue_rejected;
++                return false;
++            }
++        }
++        for (const auto& [index, count] : new_by_channel) {
++            auto& stack = stacks_[index / config_.channels];
++            const auto& channel = stack.channels[index % config_.channels];
++            if (count > config_.channel_pending)
++                throw std::invalid_argument("HBF read exceeds scheduling channel capacity");
++            if (count > config_.channel_pending - channel.outstanding) {
++                ++stack.stats.queue_rejected;
++                return false;
++            }
++        }
++        parents_.emplace(id, fragments.size());
++        for (const auto& f : fragments) {
++            auto& stack = stacks_[f.stack];
++            auto& stats = stack.stats;
++            stack.queue_bytes += f.bytes;
++            if (cacheable && sets_) record_reference(stack, f.page);
++            const Consumer c{id, f.bytes};
++            if (auto it = stack.pending.find(f.page); it != stack.pending.end()) {
++                if (cacheable) ++stats.cache_misses;
++                else ++stats.noncacheable;
++                ++stats.merged;
++                it->second.consumers.push_back(c);
++                continue;
++            }
++            if (auto* line = cacheable ? find(stack, f.page) : nullptr) {
++                ++stats.cache_hits;
++                line->lru = ++lru_seq_;
++                const auto cache_done = cache_transfer(stack, at_ns, f.bytes);
++                events_.push({cache_done, Kind::TransferReady, f.stack, c.id, c.bytes});
++                continue;
++            }
++            if (cacheable) ++stats.cache_misses;
++            else ++stats.noncacheable;
++            stack.pending.emplace(f.page, Pending{
++                .sequence = sequence_++, .scope = scope_,
++                .arrival = at_ns, .cacheable = cacheable,
++                .channel = channel_id(f.plane), .consumers = {c},
++            });
++            auto& channel = stack.channels[channel_id(f.plane)];
++            ++channel.outstanding;
++            stats.channel_high_water = std::max<std::uint64_t>(
++                stats.channel_high_water, channel.outstanding);
++            stack.planes[f.plane].pages.push_back(f.page);
++            stack.active.insert(f.plane);
++            stats.mshr_high_water = std::max<std::uint64_t>(stats.mshr_high_water,
++                                                           stack.pending.size());
++            wake_ = std::min(wake_, at_ns);
++        }
++        return true;
++    }
++
++    std::vector<Response> step(double now_ns) {
++        advance(now_ns, true);
++        return std::exchange(completed_, {});
++    }
++
++    std::size_t pending() const { return parents_.size(); }
++    unsigned stack_count() const { return stacks_.size(); }
++    const StackStats& stats(unsigned stack) const { return stacks_.at(stack).stats; }
++    const std::vector<double>& plane_busy_ns() const { return plane_busy_ns_; }
++
++private:
++    static constexpr std::uint64_t page_bytes = 4096;
++    static constexpr double never = std::numeric_limits<double>::infinity();
++    static constexpr std::uint64_t invalid_page = std::numeric_limits<std::uint64_t>::max();
++    struct Line {
++        std::uint64_t page = invalid_page, lru{};
++        double valid_at{};
++    };
++    struct Consumer { std::uint64_t id, bytes; };
++    struct Pending {
++        std::uint64_t sequence, scope;
++        double arrival;
++        bool cacheable;
++        unsigned channel;
++        std::vector<Consumer> consumers;
++    };
++    struct History { std::uint64_t epoch{}, scope{}; std::uint32_t bits{}; unsigned refs{}; };
++    struct Plane { double ready{}; std::deque<std::uint64_t> pages; };
++    struct Channel {
++        double command_ready{};
++        unsigned outstanding{};
++    };
++    struct Stack {
++        StackStats stats;
++        std::uint64_t queue_bytes{};
++        double cache_bus{}, egress{};
++        std::unordered_map<std::uint64_t, History> history;
++        std::unordered_map<std::uint64_t, std::uint64_t> evicted;
++        std::unordered_map<std::uint64_t, Pending> pending;
++        std::vector<Line> lines;
++        std::vector<Channel> channels;
++        std::vector<Plane> planes;
++        std::set<unsigned> active;
++    };
++    enum class Kind { Decoded, Filled, TransferReady, Response };
++    struct Event {
++        double time;
++        Kind kind;
++        unsigned stack;
++        std::uint64_t key, bytes;
++        bool operator>(const Event& other) const {
++            return std::tie(time, kind, stack, key) >
++                std::tie(other.time, other.kind, other.stack, other.key);
++        }
++    };
++
++    static std::size_t set_count(const Config& c) {
++        if (!c.stacks || c.stacks > 32 || !c.dies || !c.planes_per_die ||
++            !c.channels || !c.channel_pending || !c.mshrs_per_stack || !c.queue_bytes ||
++            !c.associativity || c.kv_cache_bytes > c.total_cache_bytes ||
++            c.kv_cache_bytes % (page_bytes*c.associativity) ||
++            !(c.command_interval_ns > 0) || !(c.kv_latency_ns >= 0) ||
++            !(c.kv_bandwidth_GBps > 0) || !(c.transfer_bandwidth_GBps > 0))
++            throw std::invalid_argument("invalid online HBF read controller config");
++        return c.kv_cache_bytes / (page_bytes*c.associativity);
++    }
++
++    unsigned planes_per_stack() const { return config_.dies * config_.planes_per_die; }
++
++    Line* begin_set(Stack& s, std::uint64_t page) {
++        return s.lines.data() + ((page / config_.stacks) % sets_)*config_.associativity;
++    }
++
++    Line* find(Stack& s, std::uint64_t page) {
++        if (!sets_) return nullptr;
++        auto* first = begin_set(s, page);
++        auto* end = first + config_.associativity;
++        auto* line = std::find_if(first, end, [=](const Line& l) { return l.page == page; });
++        return line == end ? nullptr : line;
++    }
++
++    void record_reference(Stack& s, std::uint64_t page) {
++        auto& h = s.history[page];
++        const auto delta = epoch_ - h.epoch;
++        h.bits = (delta > 16 ? 0 : h.bits << delta) | 1;
++        h.epoch = epoch_;
++        if (h.scope != scope_) {
++            h.scope = scope_;
++            h.refs = 0;
++        }
++        if (h.refs < 2) ++h.refs;
++        if (auto i = s.evicted.find(page); i != s.evicted.end()) {
++            ++s.stats.rereferences;
++            s.stats.rereference_epochs += epoch_ - i->second;
++            s.evicted.erase(i);
++        }
++    }
++
++    std::uint32_t frequency(const Stack& s, std::uint64_t page) const {
++        const auto i = s.history.find(page);
++        if (i == s.history.end() || epoch_ - i->second.epoch > 16) return 0;
++        const auto bits = i->second.bits << (epoch_ - i->second.epoch);
++        return std::popcount((bits >> 1) & 0xffff);
++    }
++
++    double cache_transfer(Stack& s, double at, std::uint64_t size) {
++        s.cache_bus = std::max(s.cache_bus, at) + size / config_.kv_bandwidth_GBps;
++        return s.cache_bus + config_.kv_latency_ns;
++    }
++
++    void respond(Stack& s, unsigned stack_id, Consumer c, double at) {
++        const auto duration = c.bytes / config_.transfer_bandwidth_GBps;
++        s.egress = std::max(s.egress, at) + duration;
++        s.stats.transfer_ns += duration;
++        events_.push({s.egress, Kind::Response, stack_id, c.id, c.bytes});
++    }
++
++    void finalize(Stack& s, const Event& e) {
++        auto pending = s.pending.extract(e.key);
++        for (const auto& c : pending.mapped().consumers) respond(s, e.stack, c, e.time);
++    }
++
++    void complete_event(const Event& e) {
++        auto& s = stacks_[e.stack];
++        if (e.kind == Kind::Response) {
++            s.queue_bytes -= e.bytes;
++            const auto it = parents_.find(e.key);
++            if (--it->second == 0) {
++                completed_.push_back({it->first, e.time});
++                parents_.erase(it);
++            }
++            return;
++        }
++        if (e.kind == Kind::TransferReady) {
++            respond(s, e.stack, {e.key, e.bytes}, e.time);
++            return;
++        }
++        if (e.kind == Kind::Filled) {
++            finalize(s, e);
++            return;
++        }
++        const auto& p = s.pending.at(e.key);
++        --s.channels[p.channel].outstanding;
++        if (p.cacheable && sets_) {
++            auto* first = begin_set(s, e.key);
++            Line* victim = nullptr;
++            for (auto* line = first; line != first + config_.associativity; ++line) {
++                if (line->page == invalid_page) {
++                    victim = line;
++                    break;
++                }
++                if (line->valid_at <= e.time && (!victim || line->lru < victim->lru))
++                    victim = line;
++            }
++            const auto& history = s.history.at(e.key);
++            const bool second_ref = history.scope == p.scope && history.refs >= 2;
++            if (victim && (victim->page == invalid_page || second_ref ||
++                           frequency(s, e.key) > frequency(s, victim->page))) {
++                if (victim->page != invalid_page) {
++                    s.evicted[victim->page] = epoch_;
++                    ++s.stats.evictions;
++                }
++                ++s.stats.admissions;
++                const auto valid = cache_transfer(s, e.time, page_bytes);
++                *victim = {e.key, ++lru_seq_, valid};
++                events_.push({valid, Kind::Filled, e.stack, e.key, 0});
++                return;
++            }
++            ++s.stats.bypasses;
++        }
++        finalize(s, e);
++    }
++
++    struct Choice {
++        unsigned plane{};
++        double at = never;
++    };
++
++    Choice next_plane(Stack& s, double now) {
++        Choice best;
++        std::uint64_t oldest = invalid_page;
++        std::size_t deepest = 0;
++        for (auto plane_id : s.active) {
++            const auto& plane = s.planes[plane_id];
++            auto& ch = s.channels[channel_id(plane_id)];
++            const auto time = std::max({now, plane.ready, ch.command_ready,
++                                        s.pending.at(plane.pages.front()).arrival});
++            const auto seq = s.pending.at(plane.pages.front()).sequence;
++            const bool prefer_fifo = !config_.ready_plane && seq < oldest;
++            const bool prefer_ready = config_.ready_plane &&
++                (time < best.at || (time == best.at &&
++                    (plane.pages.size() > deepest ||
++                     (plane.pages.size() == deepest && seq < oldest))));
++            if (prefer_fifo || prefer_ready) {
++                best = {plane_id, time};
++                oldest = seq;
++                deepest = plane.pages.size();
++            }
++        }
++        return best;
++    }
++
++    unsigned channel_id(unsigned plane) const {
++        const auto die = plane / config_.planes_per_die;
++        const auto local = plane % config_.planes_per_die;
++        return (local * config_.dies + die) % config_.channels;
++    }
++
++    void dispatch(unsigned stack_id, unsigned plane_id, double at) {
++        auto& s = stacks_[stack_id];
++        auto& plane = s.planes[plane_id];
++        auto& ch = s.channels[channel_id(plane_id)];
++        const auto page = plane.pages.front();
++        plane.pages.pop_front();
++        if (plane.pages.empty()) s.active.erase(plane_id);
++        const auto& p = s.pending.at(page);
++        const auto sense = media_.stream_static_sense(page, at);
++        plane.ready = sense.array_finish_ns;
++        ch.command_ready = at + config_.command_interval_ns;
++        auto& stats = s.stats;
++        ++stats.senses;
++        stats.wait_ns += sense.array_start_ns - p.arrival;
++        stats.array_ns += sense.array_finish_ns - sense.array_start_ns;
++        stats.media_tail_ns += sense.data_ready_ns - sense.array_finish_ns;
++        plane_busy_ns_[stack_id*planes_per_stack()+plane_id] +=
++            sense.array_finish_ns - sense.array_start_ns;
++        events_.push({sense.data_ready_ns, Kind::Decoded, stack_id, page, 0});
++    }
++
++    void advance(double target, bool inclusive) {
++        if (target < frontier_)
++            throw std::invalid_argument("HBF controller clock moved backward");
++        auto next = std::min(wake_, events_.empty() ? never : events_.top().time);
++        while (next < target || (inclusive && next == target)) {
++            frontier_ = next;
++            while (!events_.empty() && events_.top().time <= next) {
++                const auto event = events_.top();
++                events_.pop();
++                complete_event(event);
++            }
++            wake_ = never;
++            for (unsigned stack = 0; stack < stacks_.size(); ++stack) {
++                auto choice = next_plane(stacks_[stack], next);
++                while (choice.at == next) {
++                    dispatch(stack, choice.plane, next);
++                    choice = next_plane(stacks_[stack], next);
++                }
++                wake_ = std::min(wake_, choice.at);
++            }
++            next = std::min(wake_, events_.empty() ? never : events_.top().time);
++        }
++        frontier_ = target;
++    }
++
++    physical::SimulationSession& media_;
++    Config config_;
++    std::size_t sets_;
++    std::vector<Stack> stacks_;
++    std::vector<double> plane_busy_ns_;
++    std::unordered_map<std::uint64_t, std::size_t> parents_;
++    std::priority_queue<Event, std::vector<Event>, std::greater<Event>> events_;
++    std::vector<Response> completed_;
++    std::uint64_t sequence_{}, lru_seq_{}, epoch_{}, scope_{};
++    double frontier_{}, wake_{never};
++};
++
++} // namespace hbfsim::host
+diff --git a/src/physical/simulation_session.cpp b/src/physical/simulation_session.cpp
+index 340902a..f7603de 100644
+--- a/src/physical/simulation_session.cpp
++++ b/src/physical/simulation_session.cpp
+@@ -1078,6 +1078,8 @@ SimulationBatchResult SimulationSession::run_request_stream(
+     std::string batch_id, std::uint64_t count, std::uint64_t phase,
+     const std::function<SimulationTransaction()>& next,
+     const std::function<void()>& rewind, const SimulationBatchOptions& options) {
++    if (streamed_static_mode_)
++        throw SimulationInputError("batch input cannot share an online static read session");
+     if (failed_ || drained_) throw std::runtime_error("stream requires an active session");
+     const auto final="replay/"+std::to_string(phase)+"/complete";
+     if (count>25000000 || batch_id!=std::to_string(phase) || batch_ids_.contains(batch_id) ||
+@@ -1114,6 +1116,8 @@ SimulationBatchResult SimulationSession::run_live_request_stream(
+     std::string batch_id, std::uint64_t phase,
+     const std::function<std::optional<SimulationTransaction>()>& next,
+     const SimulationBatchOptions& options) {
++    if (streamed_static_mode_)
++        throw SimulationInputError("batch input cannot share an online static read session");
+     if (failed_ || drained_) throw std::runtime_error("stream requires an active session");
+     const auto final="replay/"+std::to_string(phase)+"/complete";
+     if (batch_id!=std::to_string(phase) || batch_ids_.contains(batch_id) ||
+@@ -1188,6 +1192,8 @@ SimulationBatchResult SimulationSession::run_batch(
+     std::string batch_id,
+     const std::vector<SimulationTransaction>& transactions,
+     const SimulationBatchOptions& options) {
++    if (streamed_static_mode_)
++        throw SimulationInputError("batch input cannot share an online static read session");
+     if (failed_) {
+         throw std::runtime_error(
+             "simulation session is unusable after a failed batch");
+diff --git a/src/physical/simulation_session.hpp b/src/physical/simulation_session.hpp
+index 57672d5..3f3c5e8 100644
+--- a/src/physical/simulation_session.hpp
++++ b/src/physical/simulation_session.hpp
+@@ -325,6 +325,14 @@ public:
+         return hbf_->static_location(address);
+     }
+
++    [[nodiscard]] host::HbfController::StreamedStaticSense
++    stream_static_sense(std::uint64_t source_page, double at_ns) {
++        if (!hbf_ || failed_ || drained_ || next_sequence_ != 0)
++            throw SimulationInputError("streamed static reads require a dedicated HBF session");
++        streamed_static_mode_ = true;
++        return hbf_->stream_static_sense(source_page, at_ns);
++    }
++
+     [[nodiscard]] const host::HbfStats* hbf_stats() const {
+         return hbf_ ? &hbf_->stats() : nullptr;
+     }
+@@ -475,6 +483,7 @@ private:
+     FinishById retained_finishes_;
+     std::unordered_set<std::string> batch_ids_;
+     std::unordered_set<std::string> checkpoint_ids_;
++    bool streamed_static_mode_ = false;
+     std::size_t next_sequence_ = 0;
+     std::size_t next_checkpoint_sequence_ = 0;
+     // Blocking frontier: origin of the next batch.

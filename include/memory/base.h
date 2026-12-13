@@ -158,6 +158,10 @@ public:
     virtual bool supports_prefetch() const {
         return false;
     }
+    virtual void preload_tensor(const TensorMetadata& tensor, std::uint64_t bytes) {
+        preload_region(tensor.global_base_address, bytes, tensor.read_only);
+    }
+    virtual void read_context(std::uint64_t, std::uint64_t) {}
     virtual void preload_region(std::uint64_t, std::uint64_t, bool) {
         throw std::invalid_argument("backend does not support preload");
     }
