@@ -83,3 +83,31 @@ For the complete layer use `--queries 1` and omit `--focus-launch`. The
 one-query layer uses the uniform MoE archive with seed 42. The runner
 writes workload and simulator provenance alongside the per-kernel
 cycle, memory, and cache reports.
+
+For the four-query DSA comparison, bind the standalone DSA program and
+set its staging boundary to the first replayed position. Q, index Q,
+head weights, and the current query group’s KV and index keys are
+provided as HBM inputs. The timing includes the score scan, Top-K,
+sparse MLA, and combine. The simulator uses the audited IDs for indirect
+KV accesses.
+
+```sh
+python3 frontend/tools/bind_glm5_attention.py "$trace" --layer 6 --queries 4 \
+  --layout packed_fp8 --with-indexer --sms 132 --output "$out/dsa-params.json"
+sed 's/static.let %STAGE_START = %CONTEXT/static.let %STAGE_START = 130816/' \
+  frontend/asm/glm5/dsa_attention.progir > "$out/dsa-staged.progir"
+printf '%s\n' '{"KV":"HBF","Keys":"HBF"}' > "$out/dsa-hbf-placements.json"
+for case in full-hbm hbf-naive hbf-weave-fifo hbf-weave; do
+  memory="configs/memconf/glm5/$case.yaml"
+  if [ "$case" = full-hbm ]; then
+    memory=configs/memconf/0F5M_channels.yaml
+    set --
+  else
+    set -- --tensor-placements "$out/dsa-hbf-placements.json"
+  fi
+  python3 frontend/tools/run_qwen_simulations.py \
+    --source "$out/dsa-staged.progir" --params "$out/dsa-params.json" \
+    --runner "$runner" --architecture configs/v0.1.0/h100-sxm.yaml \
+    --memory "$memory" "$@" --out "$out/dsa-$case"
+done
+```
