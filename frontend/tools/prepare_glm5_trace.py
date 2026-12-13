@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 from safetensors import safe_open
 
-from glm5_trace import (
+from workload.glm5_trace import (
     DATASET, DATASET_REVISION, MODEL_PATH, SCHEMA, SelectionTrace, load_model,
     select_rows, sha256, source_layer, validate,
 )

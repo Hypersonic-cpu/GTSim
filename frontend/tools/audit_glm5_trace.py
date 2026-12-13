@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from glm5_trace import MODEL_PATH, load_model, load_trace, sha256
+from workload.glm5_trace import MODEL_PATH, load_model, load_trace, sha256
 from prepare_glm5_trace import load_record
 
 

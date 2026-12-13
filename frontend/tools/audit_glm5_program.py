@@ -11,7 +11,7 @@ import numpy as np
 
 from compile.expand_native import NativeExpander
 from compile.static import EMPTY, Resolver, bound_resolver
-from glm5_trace import MODEL_PATH, load_model, load_trace, sha256, source_layer
+from workload.glm5_trace import MODEL_PATH, load_model, load_trace, sha256, source_layer
 from parser import ast as A
 from run_qwen_simulations import plan_program
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-MODEL_PATH = Path(__file__).resolve().parents[2] / "configs/software/glm5/model.json"
+MODEL_PATH = Path(__file__).resolve().parents[3] / "configs/software/glm5/model.json"
 SCHEMA = "gtsim.glm5-selection.v1"
 DATASET = "https://modelscope.cn/datasets/fxiaoO/Deepseek_sparse_attention_topk_benchmark"
 DATASET_REVISION = "81bdb339f6ea1b4ae13adfd2d44cb1047ccdc15b"

@@ -1,0 +1,9 @@
+version: 1
+builder: glm5.trace_window
+parameters:
+  model: configs/software/glm5/model.json
+  first_layer: 6
+  layers: 4
+  queries: 2
+  layout: packed_fp8
+  sms: 132

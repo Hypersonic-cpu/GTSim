@@ -1,6 +1,6 @@
 # GLM-5.2 workload inputs
 
-`model.json` records the dimensions and per-layer indexer pattern from a
+`configs/software/glm5/model.json` records the dimensions and per-layer indexer pattern from a
 pinned Z.ai model configuration. The main MLA KV payload is 1,152 bytes per
 token per layer in BF16, 656 bytes in packed FP8 (FP8 latent, BF16 RoPE and
 four FP32 scales), or 576 bytes in raw FP8. The DSA index-key store is
@@ -72,6 +72,12 @@ and exact device instruction timing still require calibration. Exact
 selection IDs come from the independently audited offline Top-K.
 
 ## Ordered GLM blocks
+
+The unified experiment runner can consume the same prepared archives. Set
+`software: configs/software/glm5/indexshare_prefill.yaml` and supply the
+archives under `inputs.attention_selection` and `inputs.expert_routing`, each
+with `provider: trace` and a `path`. The runner labels these inputs as
+`prefill_replay` and saves the resolved window and archive hashes.
 
 Generate a single layer, layers 6–9, or layers 6–13 with
 `generate_glm5_program.py`. For multi-layer runs the same simulator session

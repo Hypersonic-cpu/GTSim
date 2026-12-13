@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from glm5_trace import MODEL_PATH, load_model, sha256
+from workload.glm5_trace import MODEL_PATH, load_model, sha256
 
 
 def generate(model, layers, query_count, distribution, seed, exponent):

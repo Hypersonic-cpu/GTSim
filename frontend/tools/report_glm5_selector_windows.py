@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from statistics import median
 
-from glm5_trace import MODEL_PATH, load_model, source_layer
+from workload.glm5_trace import MODEL_PATH, load_model, source_layer
 
 
 def samples_for_layer(timing, anchor, layer, splits, page_bytes):
