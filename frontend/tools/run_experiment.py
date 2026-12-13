@@ -90,12 +90,15 @@ def synthetic_decode(options, inputs, execution):
     ):
         raise ValueError("glm5.synthetic_decode supports one request and one decode step")
     inputs = mapping(inputs, "inputs", {"attention_selection", "expert_routing"})
-    seeds = []
-    for name in ("attention_selection", "expert_routing"):
-        spec = mapping(inputs[name], name, {"provider", "distribution", "seed"})
+    attention = mapping(inputs["attention_selection"], "attention_selection", {
+        "provider", "distribution", "seed", "layer_overlap",
+    })
+    routing = mapping(inputs["expert_routing"], "expert_routing", {
+        "provider", "distribution", "seed",
+    })
+    for spec in (attention, routing):
         if (spec.get("provider"), spec.get("distribution")) != ("synthetic", "uniform"):
-            raise ValueError(f"{name} requires a uniform synthetic provider")
-        seeds.append(spec["seed"])
+            raise ValueError("GLM decode inputs require uniform synthetic providers")
     selector = mapping(options["selector_cost"], "selector_cost", {"scans", "refinement"})
     model_path = Path(options["model"])
     model = load_model(model_path)
@@ -107,8 +110,14 @@ def synthetic_decode(options, inputs, execution):
         or first + count > model["num_hidden_layers"]):
         raise ValueError("invalid synthetic decode geometry or selector cost")
     layers = list(range(first, first + count))
+    overlap = attention.get("layer_overlap")
+    if overlap is not None and (
+        type(overlap) is not int or not 0 <= overlap <= model["index_topk"]
+    ):
+        raise ValueError("layer_overlap must count IDs between zero and Top-K")
     trace, routes, digest = synthetic_decode_inputs(
-        model, layers, history, *seeds, scans, refinement
+        model, layers, history, attention["seed"], routing["seed"], scans, refinement,
+        layer_overlap=overlap,
     )
     program, output = assemble(
         model, trace, routes, layers, 0, 1, options["layout"],

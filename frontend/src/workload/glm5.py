@@ -12,7 +12,7 @@ ATTENTION_SPLITS = 8
 
 
 def synthetic_decode_inputs(model, layers, history, attention_seed, router_seed,
-                            radix_scans, refinement):
+                            radix_scans, refinement, *, layer_overlap=None):
     """Inputs for one decode step of one request, with explicit selector cost."""
     topk = model["index_topk"]
     if not topk <= history + 1 <= model["max_position_embeddings"]:
@@ -20,11 +20,13 @@ def synthetic_decode_inputs(model, layers, history, attention_seed, router_seed,
     sources = sorted({source_layer(model, layer) for layer in layers})
     records = []
     ids = []
+    previous = None
     for layer in sources:
         chosen = uniform_ids(attention_seed, "attention", 0, 0, layer, 0,
-                             0, history + 1, topk)
+                             0, history + 1, topk, previous=previous, overlap=layer_overlap)
         ids.append([chosen])
         records.append(["attention", 0, 0, layer, 0, chosen])
+        previous = chosen
     routes = {}
     for layer in layers:
         if layer < model["first_k_dense_replace"]:
