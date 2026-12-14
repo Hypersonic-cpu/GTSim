@@ -163,6 +163,7 @@ def decoder(options, inputs, execution, layer_specs=None):
             "batch_size",
             "initial_context_length",
             "steps",
+            "layer_count",
         },
     )
     if execution.get("phase") != "decode":
@@ -188,7 +189,8 @@ def decoder(options, inputs, execution, layer_specs=None):
     model["index_topk"] = top_k
     layer_plan = None if layer_specs is None else decoder_layers(layer_specs, model)
     if layer_plan is None:
-        first, count = (options[name] for name in ("first_layer", "layers"))
+        first = options["first_layer"]
+        count = execution.get("layer_count", options.get("layers"))
         if (
             type(first) is not int
             or type(count) is not int
@@ -199,7 +201,7 @@ def decoder(options, inputs, execution, layer_specs=None):
             raise ValueError("invalid decode layer interval")
         layers = list(range(first, first + count))
     else:
-        if options.keys() & {"first_layer", "layers"}:
+        if options.keys() & {"first_layer", "layers"} or "layer_count" in execution:
             raise ValueError("explicit layers replace the checkpoint layer interval")
         layers = list(layer_plan)
     if layer_plan is None:
@@ -338,6 +340,7 @@ def main():
             elif software["builder"] in {
                 "glm5.synthetic_decode",
                 "decoder.pre_norm_residual",
+                "decoder.checkpoint",
             }:
                 layer_specs = software.get("layers")
                 if (
@@ -347,6 +350,11 @@ def main():
                     raise ValueError(
                         "decoder.pre_norm_residual requires software.layers"
                     )
+                if (
+                    software["builder"] == "decoder.checkpoint"
+                    and layer_specs is not None
+                ):
+                    raise ValueError("decoder.checkpoint uses the model layer pattern")
                 generated, parameters, roles, workload = decoder(
                     parameters,
                     config.get("inputs", {}),

@@ -1,0 +1,23 @@
+version: 1
+software: configs/software/deepseek/v32_forward.yaml
+hardware:
+  architecture: configs/v0.1.0/h100-sxm.yaml
+  memory: configs/memconf/comparison/flashlab.yaml
+placement:
+  weights: HBF
+execution:
+  phase: decode
+  layer_count: 4
+  batch_size: 1
+  initial_context_length: 2048
+  steps: 1
+measure_selector: false
+inputs:
+  attention_selection:
+    provider: synthetic
+    distribution: uniform
+    seed: 42
+  expert_routing:
+    provider: synthetic
+    distribution: uniform
+    seed: 43

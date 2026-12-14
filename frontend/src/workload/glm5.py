@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .decode_inputs import decode_inputs
+from .decoder_block import DecoderBlock
 from .glm5_bind import indexer_parameters, parameters
 from .glm5_trace import source_layer
 from .layers import DENSE_FFN, MOE_FFN, DecoderLayer
@@ -26,7 +27,7 @@ class DecodeStep:
         return f"s{self.step}_"
 
 
-class GlmBlock:
+class DsaBlock(DecoderBlock):
     def __init__(
         self,
         program,
@@ -39,23 +40,19 @@ class GlmBlock:
         sms,
         invocation=None,
     ):
-        self.p = program
-        self.model = model
+        super().__init__(
+            program, model, layer, len(positions), sms,
+            prefix=invocation.prefix if invocation is not None else "",
+            persistent=invocation is not None,
+        )
         self.a = attention
-        self.layer = layer
-        self.b = len(positions)
-        self.positions = positions
         self.layout = layout
         self.tier = tier
-        self.sms = sms
-        self.h = model["hidden_size"]
         self.hq = model["num_attention_heads"]
         self.latent = model["kv_lora_rank"]
         self.rope = model["qk_rope_head_dim"]
         self.nope = model["qk_nope_head_dim"]
-        self.eps = model["rms_norm_eps"]
         self.invocation = invocation
-        self.prefix = invocation.prefix if invocation is not None else ""
         self.stage_start = (
             invocation.history if invocation is not None else positions[0]
         )
@@ -68,70 +65,6 @@ class GlmBlock:
             if invocation is not None
             else attention["CONTEXT"]
         )
-
-    def name(self, label):
-        return f"{self.prefix}l{self.layer}_{label}"
-
-    def parameter_name(self, label):
-        return f"{self.prefix}L{self.layer}_{label}"
-
-    def state_name(self, label):
-        if self.invocation is None:
-            return self.name(label)
-        return f"l{self.layer}_{label}"
-
-    def add(self, label, op, inputs, outputs, **attrs):
-        self.p.launch(self.name(label), op, inputs, outputs, NUM_SMS=self.sms, **attrs)
-
-    def temp(self, label, rows, cols, dtype="bf16", role="activations"):
-        name = self.name(label)
-        self.p.tensor(name, rows, cols, dtype=dtype, role=role)
-        return name
-
-    def external(self, label, rows, cols, dtype="bf16", tier="HBM", role="weights"):
-        name = self.name(label)
-        if self.invocation is not None:
-            name = self.state_name(label)
-        self.p.tensor(
-            name,
-            rows,
-            cols,
-            dtype=dtype,
-            tier=tier,
-            external=True,
-            role=role,
-            shared=self.invocation is not None,
-        )
-        return name
-
-    def gemm(self, label, x, rows, k, n):
-        output = self.temp(label, rows, n)
-        w = self.external(f"w_{label}", k, n)
-        implementation = "small_m_gemm_32_flow" if n % 64 else None
-        self.add(label, "small_m_gemm", [x, w], [output], implementation=implementation,
-                 M=rows, K=k, N=n)
-        return output
-
-    def grouped(self, label, x, rows, k, n, experts, ids, amap, cmap, arows):
-        output = self.temp(label, rows, n)
-        w = self.external(f"w_{label}", experts*k, n)
-        self.add(label, "grouped_gemm", [x, w], [output], M=rows, K=k, N=n,
-                 E=experts, IDS=ids, A_MAP=amap, C_MAP=cmap, A_ROWS=arows)
-        return output
-
-    def norm(self, label, x, width, layernorm=False):
-        output = self.temp(label, self.b, width)
-        weights = [self.external(f"w_{label}", 1, width)]
-        if layernorm:
-            weights.append(self.external(f"b_{label}", 1, width))
-        self.add(label, "layernorm" if layernorm else "rmsnorm", [x, *weights],
-                 [output], ROWS=self.b, WIDTH=width, EPS=self.eps)
-        return output
-
-    def residual(self, label, x, y):
-        output = self.temp(label, self.b, self.h)
-        self.add(label, "residual_add", [x, y], [output], ROWS=self.b, WIDTH=self.h)
-        return output
 
     def split_rotate(self, label, x, heads, plain, first=False):
         left = self.temp(f"{label}_plain", self.b*heads, plain)
@@ -346,66 +279,6 @@ class GlmBlock:
         )
         return self.gemm("attention_output", folded, self.b, self.hq * value, self.h)
 
-    def swiglu(self, label, x, rows, width):
-        out = self.temp(label, rows, width)
-        self.add(label, "swiglu", [x], [out], ROWS=rows, WIDTH=width)
-        return out
-
-    def dense_ffn(self, label, x, width):
-        gate = self.gemm(f"{label}_gate_up", x, self.b, self.h, 2*width)
-        active = self.swiglu(f"{label}_swiglu", gate, self.b, width)
-        return self.gemm(f"{label}_down", active, self.b, width, self.h)
-
-    def moe(self, x, assignments):
-        experts = self.model["n_routed_experts"]
-        topk = self.model["num_experts_per_tok"]
-        width = self.model["moe_intermediate_size"]
-        rows = self.b*topk
-        labels = assignments.ravel().tolist()
-        ids = self.p.parameter(self.parameter_name("ROUTE_IDS"), "index_list", labels)
-        logits = self.gemm("router_logits", x, self.b, self.h, experts)
-        correct = self.external("router_correction", 1, experts, "fp32")
-        selected = self.temp("expert_ids", self.b, topk, "int32")
-        probabilities = self.temp("expert_probs", self.b, topk)
-        self.add("router", "glm_router_topk", [logits, correct], [selected, probabilities],
-                 B=self.b, E=experts, TK=topk, ROUTED_SCALE=self.model["routed_scaling_factor"])
-        if self.b == 1:
-            act = x
-            amap = "%TOKEN_MAP"
-            reduce_op = "weighted_direct"
-            reduce_inputs = [probabilities]
-            cmap = "%ROUTE_SLOTS"
-            arows = self.b
-        else:
-            counts = self.temp("expert_counts", 1, experts, "int32")
-            offsets = self.temp("expert_offsets", 1, experts+1, "int32")
-            self.add("expert_histogram", "expert_histogram", [selected], [counts, offsets],
-                     B=self.b, E=experts, TK=topk)
-            act = self.temp("sorted_inputs", rows, self.h)
-            expert_slots = self.temp("expert_slots", rows, 3, "int32")
-            sorted_probs = self.temp("sorted_probs", rows, 1)
-            self.add("expert_gather", "expert_gather", [x, selected, probabilities, offsets],
-                     [act, expert_slots, sorted_probs], B=self.b, H=self.h,
-                     E=experts, TK=topk, IDS=ids)
-            order = sorted(range(rows), key=labels.__getitem__)
-            inverse = [0]*rows
-            for r, slot in enumerate(order):
-                inverse[slot] = r
-            amap = cmap = self.p.parameter(self.parameter_name("SORT_MAP"), "index_list", inverse)
-            reduce_op = "weighted_grouped"
-            reduce_inputs = [probabilities, expert_slots]
-            arows = rows
-        gate = self.grouped("experts_gate_up", act, rows, self.h, 2*width, experts,
-                            ids, amap, cmap, arows)
-        active = self.swiglu("experts_swiglu", gate, rows, width)
-        out = self.grouped("experts_down", active, rows, width, self.h, experts,
-                           ids, cmap, cmap, rows)
-        weighted = self.temp("weighted", self.b, self.h)
-        self.add("expert_combine", reduce_op, [out, *reduce_inputs], [weighted],
-                 B=self.b, H=self.h, TK=topk, IDS=ids)
-        shared = self.dense_ffn("shared", x, width*self.model["n_shared_experts"])
-        return self.residual("ffn_combined", weighted, shared)
-
 
 def read_routes(path, model, layers, first_row, queries):
     with np.load(path, allow_pickle=False) as data:
@@ -474,11 +347,9 @@ def assemble(model, trace, routes, layers, row, queries, layout, index_layout, t
 
 def decoder_program(model, name, queries, context):
     program = Program(name)
-    hq, topk = (model[key] for key in ("num_attention_heads", "num_experts_per_tok"))
+    hq = model["num_attention_heads"]
     program.parameter("HEAD_IDS", "index_list", list(range(hq))*queries)
     program.parameter("HEAD_ROWS_MAP", "index_list", list(range(queries*hq)))
-    program.parameter("ROUTE_SLOTS", "index_list", list(range(queries*topk)))
-    program.parameter("TOKEN_MAP", "index_list", [i//topk for i in range(queries*topk)])
     program.tensor("rope_table", context, model["qk_rope_head_dim"], external=True)
     return program
 
@@ -495,7 +366,7 @@ def append_invocation(program, model, trace, routes, layer_plan, row, positions,
     for layer, spec in layer_plan.items():
         attn = parameters(model, trace, layer, row, queries, layout, spec.splits, 32, 2, sms,
                           index_source=spec.index_source)
-        block = GlmBlock(program, model, layer, attn, positions, tier, layout, sms, invocation)
+        block = DsaBlock(program, model, layer, attn, positions, tier, layout, sms, invocation)
         attention_in = block.norm("input_norm", x, h)
         q_a, q, staged = block.project_mla(attention_in)
         if spec.index_source == layer:

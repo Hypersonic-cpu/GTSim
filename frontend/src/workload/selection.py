@@ -1,5 +1,6 @@
 """Deterministic logical selections independent of the simulator and backend."""
 
+from collections import Counter
 from dataclasses import dataclass
 from hashlib import sha256
 import heapq
@@ -76,10 +77,15 @@ class SelectionQuery:
     start: int
     stop: int
     count: int
+    groups: int = 1
+    group_limit: int = 1
 
     @property
     def key(self):
         return self.stream, self.request, self.step, self.layer, self.query
+
+    def group(self, value):
+        return (value - self.start) // ((self.stop - self.start) // self.groups)
 
 
 class SelectionProvider(Protocol):
@@ -132,7 +138,9 @@ class SyntheticSelection:
         if self.layer_overlap is not None and self.layer_overlap > site.count:
             raise ValueError("layer_overlap exceeds selection count")
         if self.distribution == "uniform" and not (
-            self.layer_retention or self.step_retention
+            self.layer_retention
+            or self.step_retention
+            or site.group_limit < site.groups
         ):
             return tuple(
                 uniform_ids(
@@ -159,6 +167,27 @@ class SyntheticSelection:
                 if value in population and random.random() < probability
             )
         race = self.race(site, random)
+        if site.group_limit < site.groups:
+            if self.layer_overlap is not None:
+                raise ValueError("exact layer_overlap requires a flat selection range")
+            retained_counts = Counter(map(site.group, retained))
+            width = len(population) // site.groups
+            group_times = [race(site.start + i * width) for i in range(site.groups)]
+            groups = set(
+                heapq.nsmallest(
+                    site.group_limit,
+                    range(site.groups),
+                    key=lambda group: (-retained_counts[group], group_times[group]),
+                )
+            )
+            population = [
+                value
+                for group in sorted(groups)
+                for value in range(
+                    site.start + group * width, site.start + (group + 1) * width
+                )
+            ]
+            retained = {value for value in retained if site.group(value) in groups}
         if len(retained) >= site.count:
             return tuple(
                 sorted(heapq.nsmallest(site.count, sorted(retained), key=race))
@@ -242,6 +271,13 @@ class SelectionHistory:
             raise ValueError(
                 f"selection count exceeds the eligible range at {site.key!r}"
             )
+        width, remainder = divmod(site.stop - site.start, max(1, site.groups))
+        if (
+            remainder
+            or not 1 <= site.group_limit <= site.groups
+            or site.count > width * site.group_limit
+        ):
+            raise ValueError(f"invalid selection group geometry at {site.key!r}")
         if site.key in self.rows:
             raise ValueError(f"duplicate selection at {site.key!r}")
         stream, request, step, layer, query = site.key
@@ -260,6 +296,8 @@ class SelectionHistory:
             raise ValueError(
                 f"selection is not unique, in range and of the required size at {site.key!r}"
             )
+        if len({site.group(value) for value in ids}) > site.group_limit:
+            raise ValueError(f"selection exceeds the group limit at {site.key!r}")
         self.rows[site.key] = ids
         self.last_layer[layer_key] = ids
         self.records.append([*site.key, list(ids)])

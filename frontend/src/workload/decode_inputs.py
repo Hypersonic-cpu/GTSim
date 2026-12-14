@@ -54,6 +54,8 @@ def decode_inputs(
                         0,
                         model["n_routed_experts"],
                         model["num_experts_per_tok"],
+                        model.get("n_group", 1),
+                        model.get("topk_group", 1),
                     )
                 )
             )

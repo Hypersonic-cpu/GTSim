@@ -1,9 +1,13 @@
-flow.kernel @glm_router_topk_flow schedule<explicit> target<sm90> origin<@glm_router_topk> inputs[@Logits, @Correction] outputs[@ExpertIDs, @Probabilities] {
+flow.kernel @sigmoid_router_topk_flow schedule<explicit> target<sm90> origin<@sigmoid_router_topk> inputs[@Logits, @Correction] outputs[@ExpertIDs, @Probabilities] {
   static.param %B : index
   static.param %E : index
   static.param %TK : index
   static.param %NUM_SMS : index
   static.param %ROUTED_SCALE : fp32
+  static.param %GROUPS : index
+  static.param %GROUP_TOPK : index
+  static.let %GROUPED = %GROUP_TOPK < %GROUPS
+  static.require <%E divisible_by %GROUPS, %GROUP_TOPK > 0, %GROUP_TOPK <= %GROUPS>
   flow.tensor @Correction : tensor<1xExfp32, row_major>
   flow.tensor @Logits : tensor<BxExbf16, row_major>
   flow.tensor @ExpertIDs : tensor<BxTKxint32, row_major>
@@ -26,9 +30,15 @@ flow.kernel @glm_router_topk_flow schedule<explicit> target<sm90> origin<@glm_ro
   %denominator = flow.compute @denominator opcode<simd.add> reads[%exp] after[@exp.complete:data] : tensor<1xExfp32> scope<prologue>
   %sigmoid = flow.compute @sigmoid opcode<sfu.divide> reads[%denominator] after[@denominator.complete:data] : tensor<1xExfp32> scope<prologue>
   %corrected = flow.compute @corrected opcode<simd.add> reads[%sigmoid, %correction] after[@sigmoid.complete:data, @correction.complete:data] : tensor<1xExfp32> scope<prologue>
+  %group_first = flow.compute @group_first opcode<reduce_max> reads[%corrected] after[@corrected.complete:data] : tensor<1xGROUPSxfp32> work<1xE> scope<prologue> static.if<%GROUPED>
+  %group_remaining = flow.compute @group_remaining opcode<simd.add> reads[%corrected, %group_first] after[@corrected.complete:data, @group_first.complete:data] : tensor<1xExfp32> scope<prologue> static.if<%GROUPED>
+  %group_second = flow.compute @group_second opcode<reduce_max> reads[%group_remaining] after[@group_remaining.complete:data] : tensor<1xGROUPSxfp32> work<1xE> scope<prologue> static.if<%GROUPED>
+  %group_scores = flow.compute @group_scores opcode<simd.add> reads[%group_first, %group_second] after[@group_first.complete:data, @group_second.complete:data] : tensor<1xGROUPSxfp32> scope<prologue> static.if<%GROUPED>
+  %top_groups = flow.compute @top_groups opcode<reduce_max> reads[%group_scores] after[@group_scores.complete:data] : tensor<1xGROUP_TOPKxint32> work<GROUP_TOPKxGROUPS> scope<prologue> static.if<%GROUPED>
+  %candidates = flow.compute @candidates opcode<simd.add> reads[%corrected, %top_groups] after[@corrected.complete:data, @top_groups.complete:data] : tensor<1xExfp32> scope<prologue> static.if<%GROUPED>
   flow.pipeline @loop %k = 0 to %TK step 1 depth(1) generation_counts_per_wave[1] {
-    %selected_max = flow.compute @selected_max opcode<reduce_max> reads[%corrected] after[@corrected.complete:data, @mask.complete:previous_mask] : tensor<1x1xfp32> scope<pipeline> work<1xE>
-    %argmax = flow.compute @argmax opcode<simd.add> reads[%selected_max, %corrected] after[@selected_max.complete:data, @corrected.complete:data] : tensor<1xExint32> scope<pipeline>
+    %selected_max = flow.compute @selected_max opcode<reduce_max> reads[%corrected, %candidates] after[@corrected.complete:data, @candidates.complete:data, @mask.complete:previous_mask] : tensor<1x1xfp32> scope<pipeline> work<1xE>
+    %argmax = flow.compute @argmax opcode<simd.add> reads[%selected_max, %corrected, %candidates] after[@selected_max.complete:data, @corrected.complete:data, @candidates.complete:data] : tensor<1xExint32> scope<pipeline>
     %mask = flow.compute @mask opcode<simd.add> reads[%argmax, %corrected] after[@argmax.complete:data, @corrected.complete:data, @mask.complete:previous_mask] : tensor<1xExfp32> scope<pipeline>
   }
   %pack_ids = flow.compute @pack_ids opcode<simd.fill> reads[] after[@argmax.complete:all_selected] : tensor<1xTKxint32> scope<epilogue>
@@ -40,7 +50,7 @@ flow.kernel @glm_router_topk_flow schedule<explicit> target<sm90> origin<@glm_ro
   !ids_done = flow.store_async @ids reads[%pack_ids] cast<int32> to @ExpertIDs[%cta, 0]<1xTK> by %producer after[@pack_ids.complete:data] scope<epilogue>
   !prob_done = flow.store_async @prob reads[%cast_prob] cast<bf16> to @Probabilities[%cta, 0]<1xTK> by %producer after[@cast_prob.complete:data] scope<epilogue>
 }
-mapping.program @glm_router_topk_mapping flow<@glm_router_topk_flow> target<sm90> placement<round_robin> {
+mapping.program @sigmoid_router_topk_mapping flow<@sigmoid_router_topk_flow> target<sm90> placement<round_robin> {
   map.execute @producer capability<bulk_copy> -> @TMA
   map.execute @matrix capability<matrix.mma> -> @WGMMA
   map.store @scratch -> @SMEM

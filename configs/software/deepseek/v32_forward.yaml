@@ -1,0 +1,9 @@
+version: 1
+builder: decoder.checkpoint
+parameters:
+  model: configs/software/deepseek/v32_model.json
+  first_layer: 2
+  layout: packed_fp8
+  index_layout: fp8
+  sms: 132
+  selector_cost: {scans: 2, refinement: 0}
