@@ -1,0 +1,11 @@
+version: 1
+software: configs/software/kimi/kda_window.yaml
+hardware:
+  architecture: configs/v0.1.0/h100-sxm.yaml
+  memory: configs/v0.1.0/memory_full_hbm-0F5M.yaml
+execution:
+  phase: decode
+  batch_size: 1
+  steps: 3
+placement:
+  recurrent_state: HBM

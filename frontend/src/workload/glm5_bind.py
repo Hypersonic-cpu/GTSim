@@ -28,10 +28,12 @@ def indexer_parameters(model, trace, layer, first_row, queries, layout, score_ti
     dim = model["index_head_dim"]
     if layout == "bf16":
         key_bytes = 2 * dim
-    else:
+    elif layout == "fp8":
         if dim % 128:
             raise ValueError("FP8 keys require complete 128-element scale groups")
         key_bytes = dim + 4 * (dim // 128)
+    else:
+        raise ValueError(f"unsupported index key layout: {layout}")
     return {
         "INDEX_HEADS": model["index_n_heads"], "INDEX_DIM": dim, "INDEX_BYTES": key_bytes,
         "SCORE_TILE": score_tile, "SCAN_TILE": scan_tile,

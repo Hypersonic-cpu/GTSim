@@ -1,0 +1,6 @@
+version: 1
+builder: kimi.kda_recurrent
+parameters:
+  model: configs/software/kimi/linear_model.json
+  layers: [1, 2, 3]
+  sms: 132

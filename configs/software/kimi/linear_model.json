@@ -1,0 +1,12 @@
+{
+  "model": "Kimi-Linear-48B-A3B-Instruct",
+  "config_source": "https://huggingface.co/moonshotai/Kimi-Linear-48B-A3B-Instruct/blob/828c457507a517f8252384e73dd4f178cccfdbe2/config.json",
+  "num_hidden_layers": 27,
+  "linear_attn_config": {
+    "kda_layers": [1, 2, 3, 5, 6, 7, 9, 10, 11, 13, 14, 15, 17, 18, 19, 21, 22, 23, 25, 26],
+    "full_attn_layers": [4, 8, 12, 16, 20, 24, 27],
+    "num_heads": 32,
+    "head_dim": 128,
+    "short_conv_kernel_size": 4
+  }
+}

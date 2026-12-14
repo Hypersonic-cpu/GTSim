@@ -9,6 +9,8 @@ import sys
 import yaml
 
 import run_qwen_simulations
+from workload.report import summarize
+from workload.selection import selection_digest
 
 
 def mapping(value, name, allowed=None):
@@ -30,8 +32,15 @@ def write_json(path, value):
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
 
 
+def layer_metadata(layer_plan):
+    return {
+        "index_sources": {number: layer.index_source for number, layer in layer_plan.items()},
+        "splits": {number: layer.splits for number, layer in layer_plan.items()},
+    }
+
+
 def trace_window(options, inputs):
-    from workload.glm5 import assemble, read_routes
+    from workload.glm5 import assemble, checkpoint_layers, read_routes
     from workload.glm5_trace import load_model, load_trace, sha256
 
     options = mapping(options, "software.parameters", {
@@ -65,12 +74,29 @@ def trace_window(options, inputs):
         options.get("index_layout", "fp8"), "HBM", sms,
     )
     params = program.bindings()
+    resolved_layers = checkpoint_layers(model, layers)
+    selected = []
+    for number, layer in resolved_layers.items():
+        if layer.index_source == number:
+            records = params[f"L{number}_SELECTION"]
+            top_k = model["index_topk"]
+            for query in range(queries):
+                selected.append([
+                    "attention", 0, 0, number, query,
+                    records[query * top_k:(query + 1) * top_k],
+                ])
+        if number in routes:
+            selected.extend(["router", 0, 0, number, query, ids.tolist()]
+                            for query, ids in enumerate(routes[number]))
     return program.render(output), params, program.roles, {
         "phase": "prefill_replay",
+        "model": model["model"],
         "model_sha256": sha256(model_path),
         "input_sha256": {name: sha256(path) for name, path in files.items()},
         "layers": layers,
         "positions": params["POSITIONS"],
+        "selection_records": selected,
+        **layer_metadata(resolved_layers),
     }
 
 
@@ -80,7 +106,6 @@ def synthetic_decode(options, inputs, execution, layer_specs=None):
     )
     from workload.glm5_trace import load_model, sha256
     from workload.layers import decoder_layers
-    from workload.selection import selection_digest
 
     options = mapping(options, "software.parameters", {
         "model", "first_layer", "layers", "layout", "index_layout", "sms",
@@ -120,6 +145,8 @@ def synthetic_decode(options, inputs, execution, layer_specs=None):
         if options.keys() & {"first_layer", "layers"}:
             raise ValueError("explicit layers replace the checkpoint layer interval")
         layers = list(layer_plan)
+    if layer_plan is None:
+        layer_plan = checkpoint_layers(model, layers)
     sms = options["sms"]
     history = execution["initial_context_length"]
     scans, refinement = selector["scans"], selector["refinement"]
@@ -142,10 +169,9 @@ def synthetic_decode(options, inputs, execution, layer_specs=None):
             model, trace, routes, layers, 0, 1, layout, index_layout, "HBM", sms,
             layer_plan=layer_plan,
         )
-        digest = selection_digest(selected)
     else:
-        program, output, digest, contexts = assemble_decode(
-            model, layer_plan or checkpoint_layers(model, layers), layout, index_layout, sms,
+        program, output, selected, contexts = assemble_decode(
+            model, layer_plan, layout, index_layout, sms,
             history=history, requests=requests, steps=steps, attention_seed=attention["seed"],
             router_seed=routing["seed"], radix_scans=scans, refinement=refinement,
             layer_overlap=overlap,
@@ -153,13 +179,38 @@ def synthetic_decode(options, inputs, execution, layer_specs=None):
     params = program.bindings()
     return program.render(output), params, program.roles, {
         "phase": "decode",
+        "model": model["model"],
+        "model_source": model.get("config_source"),
         "model_sha256": sha256(model_path),
         "layers": layers,
         "positions": list(range(history, history + steps)),
-        "selection_sha256": digest,
+        "selection_records": selected,
         "selector_cost": selector,
         "requests": requests,
         "hbf_read_contexts": contexts,
+        **layer_metadata(layer_plan),
+    }
+
+
+def kimi_recurrent(options, execution):
+    from workload.kimi import recurrent_window
+
+    options = mapping(options, "software.parameters", {"model", "layers", "sms"})
+    execution = mapping(execution, "execution", {"phase", "batch_size", "steps"})
+    if execution.get("phase") != "decode":
+        raise ValueError("the KDA recurrence probe requires execution.phase: decode")
+    path = Path(options["model"])
+    model = json.loads(path.read_text())
+    program, output = recurrent_window(
+        model, options["layers"], execution["batch_size"], execution["steps"], options["sms"]
+    )
+    return program.render(output), program.bindings(), program.roles, {
+        "phase": "decode",
+        "scope": "projected KDA recurrent update and output contraction",
+        "model": model["model"],
+        "model_sha256": run_qwen_simulations.sha(path),
+        "model_source": model["config_source"],
+        "layers": options["layers"],
     }
 
 
@@ -172,9 +223,10 @@ def main():
     args = cli.parse_args()
     try:
         config = declaration(args.experiment, {
-            "software", "hardware", "placement", "inputs", "execution",
+            "software", "hardware", "placement", "inputs", "execution", "measure_selector",
         })
-        software = declaration(Path(config["software"]), {
+        software_path = Path(config["software"])
+        software = declaration(software_path, {
             "program", "builder", "parameters", "tensor_roles", "layers",
         })
         hardware = mapping(config["hardware"], "hardware", {"architecture", "memory"})
@@ -205,6 +257,12 @@ def main():
                     parameters, config.get("inputs", {}), config.get("execution", {}),
                     layer_specs,
                 )
+            elif software["builder"] == "kimi.kda_recurrent":
+                if "inputs" in config or "layers" in software:
+                    raise ValueError("the KDA recurrence probe defines its inputs and layer window in software.parameters")
+                generated, parameters, roles, workload = kimi_recurrent(
+                    parameters, config.get("execution", {})
+                )
             else:
                 raise ValueError(f"unknown workload builder: {software['builder']}")
             source = args.out / "workload.progir"
@@ -220,6 +278,9 @@ def main():
         for path in files:
             if not path.is_file():
                 raise ValueError(f"missing required file: {path}")
+        measure_selector = config.get("measure_selector", bool(workload.get("index_sources")))
+        if type(measure_selector) is not bool:
+            raise ValueError("measure_selector must be a boolean")
         by_role = {}
         for name, role in roles.items():
             if role in placements:
@@ -240,6 +301,14 @@ def main():
     write_json(parameter_file, parameters)
     write_json(placement_file, placements)
     write_json(roles_file, roles)
+    selected = workload.pop("selection_records", None)
+    if selected is not None:
+        workload["selection_sha256"] = selection_digest(selected)
+        write_json(args.out / "selection.json", {
+            "version": 1,
+            "fields": ["stream", "request", "step", "layer", "query", "ids"],
+            "records": selected,
+        })
     write_json(args.out / "resolved_config.json", {
         "version": 1,
         "program": str(source),
@@ -248,6 +317,9 @@ def main():
         "placement": placements,
         "tensor_roles": roles,
         "workload": workload,
+        "software_sha256": run_qwen_simulations.sha(software_path),
+        "workload_sha256": run_qwen_simulations.sha(source),
+        "parameters_sha256": run_qwen_simulations.sha(parameter_file),
         "execution": config.get("execution"),
         "inputs": config.get("inputs"),
         "revision": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
@@ -265,16 +337,27 @@ def main():
     ]
     if args.compile_only:
         command.append("--compile-only")
-    if "layers" in workload:
+    if measure_selector:
+        for operation in ("topk_out", "kv_row", "new_row"):
+            command.extend(["--measure-memory-operation", operation])
+    if workload.get("index_sources"):
         context_file = args.out / "hbf_read_contexts.json"
         write_json(context_file, workload.get("hbf_read_contexts") or {
             f"l{layer}_sparse_mla": [0, scope]
             for scope, layer in enumerate(workload["layers"])
         })
         command.extend(["--hbf-read-contexts", str(context_file)])
-    run_qwen_simulations.main(command)
-    if not args.compile_only:
-        return json.loads((args.out / "result.json").read_text())["returncode"]
+    status = args.out / "run_status.json"
+    write_json(status, {"status": "running"})
+    try:
+        run_qwen_simulations.main(command)
+        if not args.compile_only:
+            result = json.loads((args.out / "result.json").read_text())
+            write_json(args.out / "metrics.json", summarize(result["timing"], workload))
+    except (Exception, SystemExit) as error:
+        write_json(status, {"status": "failed", "error": str(error)})
+        raise
+    write_json(status, {"status": "compiled" if args.compile_only else "completed"})
 
 
 if __name__ == "__main__":
