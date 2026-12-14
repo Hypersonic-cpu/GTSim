@@ -137,12 +137,7 @@ def trace_window(options, inputs):
 
 
 def synthetic_decode(options, inputs, execution, layer_specs=None):
-    from workload.glm5 import (
-        assemble,
-        assemble_decode,
-        checkpoint_layers,
-        synthetic_decode_inputs,
-    )
+    from workload.glm5 import assemble_decode, checkpoint_layers
     from workload.glm5_trace import load_model, sha256
     from workload.layers import decoder_layers
 
@@ -241,48 +236,21 @@ def synthetic_decode(options, inputs, execution, layer_specs=None):
     ):
         raise ValueError("layer_overlap must count IDs between zero and Top-K")
     layout, index_layout = options["layout"], options.get("index_layout", "fp8")
-    contexts = {}
-    if requests == steps == 1:
-        trace, routes, selected = synthetic_decode_inputs(
-            model,
-            layers,
-            history,
-            attention["seed"],
-            routing["seed"],
-            scans,
-            refinement,
-            layer_overlap=overlap,
-            layer_plan=layer_plan,
-        )
-        program, output = assemble(
-            model,
-            trace,
-            routes,
-            layers,
-            0,
-            1,
-            layout,
-            index_layout,
-            "HBM",
-            sms,
-            layer_plan=layer_plan,
-        )
-    else:
-        program, output, selected, contexts = assemble_decode(
-            model,
-            layer_plan,
-            layout,
-            index_layout,
-            sms,
-            history=history,
-            requests=requests,
-            steps=steps,
-            attention_seed=attention["seed"],
-            router_seed=routing["seed"],
-            radix_scans=scans,
-            refinement=refinement,
-            layer_overlap=overlap,
-        )
+    program, output, selected, contexts = assemble_decode(
+        model,
+        layer_plan,
+        layout,
+        index_layout,
+        sms,
+        history=history,
+        requests=requests,
+        steps=steps,
+        attention_seed=attention["seed"],
+        router_seed=routing["seed"],
+        radix_scans=scans,
+        refinement=refinement,
+        layer_overlap=overlap,
+    )
     params = program.bindings()
     return (
         program.render(output),

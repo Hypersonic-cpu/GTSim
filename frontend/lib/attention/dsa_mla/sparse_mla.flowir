@@ -4,6 +4,7 @@ flow.kernel @sparse_mla_flow schedule<explicit> target<sm90> origin<@sparse_mla>
   static.param %STAGE_START : index
   static.param %HISTORY_ROWS : index
   static.param %STAGED_ROWS : index
+  static.param %REQUESTS : index
   static.param %HQ : index
   static.param %KV_RANK : index
   static.param %ROPE : index
@@ -19,6 +20,9 @@ flow.kernel @sparse_mla_flow schedule<explicit> target<sm90> origin<@sparse_mla>
   static.let %QROWS = %QUERIES*%HQ
   static.let %PART_ROWS = %QROWS*%S
   static.let %QUERY = floordiv(%cta,%S)
+  static.let %REQUEST = %QUERY mod %REQUESTS
+  static.let %HISTORY_BASE = %REQUEST*floordiv(%HISTORY_ROWS,%REQUESTS)
+  static.let %STAGED_BASE = %REQUEST*floordiv(%STAGED_ROWS,%REQUESTS)
   static.let %SPLIT = %cta mod %S
   static.let %QBASE = %QUERY*%HQ
   static.let %PART_BASE = %cta*%HQ
@@ -84,8 +88,8 @@ flow.kernel @sparse_mla_flow schedule<explicit> target<sm90> origin<@sparse_mla>
   %out_init = flow.compute @out_init opcode<simd.fill> reads[] : tensor<ROWSxKV_RANKxfp32> scope<prologue> iterate<%executor = 0 to 4> static.args<value=0>
   flow.pipeline @loop %k = 0 to %BLOCKS step 1 depth(%STAGES) generation_counts_per_wave[1] {
     %index, !index_ready = flow.load_async @index @Indices[%QUERY,%SLOT]<1xTILE> by %producer requires<bulk_copy_exact> after[@pv.complete:reuse_k] : tensor<1xTILExint32>
-    %kv_row, !kv_ready = flow.load_async @kv_row @KV[%ROW,0]<1xENTRY_WORDS> by %producer requires<bulk_copy_exact> after[@index.complete:data] : tensor<1xENTRY_WORDSxint32> iterate<%entry = 0 to %TILE> static.if<%ROW<%STAGE_START>
-    %new_row, !new_ready = flow.load_async @new_row @NewKV[%ROW-%STAGE_START,0]<1xENTRY_WORDS> by %producer requires<bulk_copy_exact> after[@index.complete:data] : tensor<1xENTRY_WORDSxint32> iterate<%entry = 0 to %TILE> static.if<%IN_STAGE>
+    %kv_row, !kv_ready = flow.load_async @kv_row @KV[%HISTORY_BASE+%ROW,0]<1xENTRY_WORDS> by %producer requires<bulk_copy_exact> after[@index.complete:data] : tensor<1xENTRY_WORDSxint32> iterate<%entry = 0 to %TILE> static.if<%ROW<%STAGE_START>
+    %new_row, !new_ready = flow.load_async @new_row @NewKV[%STAGED_BASE+%ROW-%STAGE_START,0]<1xENTRY_WORDS> by %producer requires<bulk_copy_exact> after[@index.complete:data] : tensor<1xENTRY_WORDSxint32> iterate<%entry = 0 to %TILE> static.if<%IN_STAGE>
     %unpack = flow.compute @unpack opcode<simd.mul> reads[%kv_row,%new_row] after[@kv_row.complete:kv_tile,@new_row.complete:kv_tile] : tensor<TILExQKxbf16> work<TILExUNPACK_WIDTH> static.if<%QUANTIZED>
     %qk = flow.matmul @qk reads[%query,%kv_row,%new_row] after[@query.complete:data, @kv_row.complete:kv_tile,@new_row.complete:kv_tile, @unpack.complete:loaded_kv, @qk.complete:qk_fragment] : tensor<HQxTILExfp32> scope<pipeline> iterate<%executor = 0 to 4> iterate<%fragment = 0 to ceildiv(%HQ,64)*ceildiv(%QK,16)*ceildiv(%TILE,64)> work<16x64>
     %score = flow.compute @score opcode<simd.mul> reads[%qk] after[@qk.complete:lane] : tensor<ROWSxTILExfp32> scope<pipeline> iterate<%executor = 0 to 4>

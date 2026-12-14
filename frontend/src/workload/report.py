@@ -8,11 +8,12 @@ SENSED_ROLES = ("main_kv_history", "index_key_history", "weights", "unclassified
 
 
 def coordinates(kernel):
-    match = re.fullmatch(r"(?:s([0-9]+)_r([0-9]+)_)?l([0-9]+)_(.+)", kernel)
+    match = re.fullmatch(r"(?:s([0-9]+)_(?:r([0-9]+)_)?)?l([0-9]+)_(.+)", kernel)
     if not match:
         return None
     step, request, layer, operator = match.groups()
-    return int(step or 0), int(request or 0), int(layer), operator
+    request_id = int(request) if request is not None else (0 if step is None else None)
+    return int(step or 0), request_id, int(layer), operator
 
 
 def kernel_summary(kernel):
@@ -94,17 +95,27 @@ def selector_windows(kernels, workload):
             issue = op["issue_cycle"]
             first[query] = min(issue, first.get(query, issue))
         if selected.keys() != first.keys():
-            raise ValueError(f"layer {layer} has unmatched Top-K or gather measurements")
+            raise ValueError(
+                f"layer {layer} has unmatched Top-K or gather measurements"
+            )
         for query, issue in sorted(first.items()):
             if query not in selected:
                 continue
             ready = selected[query]
             if issue < ready:
-                raise ValueError(f"layer {layer} query {query} gathered before Top-K completion")
-            output.append({
-                "step": step, "request": request, "layer": layer,
-                "index_source": source, "query": query, "cycles": issue - ready,
-            })
+                raise ValueError(
+                    f"layer {layer} query {query} gathered before Top-K completion"
+                )
+            output.append(
+                {
+                    "step": step,
+                    "request": query if request is None else request,
+                    "layer": layer,
+                    "index_source": source,
+                    "query": 0 if request is None else query,
+                    "cycles": issue - ready,
+                }
+            )
     return output
 
 
