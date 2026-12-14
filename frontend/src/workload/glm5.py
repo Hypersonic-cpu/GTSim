@@ -10,6 +10,7 @@ from .decoder_block import DecoderBlock
 from .glm5_bind import indexer_parameters, parameters
 from .glm5_trace import source_layer
 from .layers import DENSE_FFN, MOE_FFN, DecoderLayer
+from .placement import aligned_rows
 from .program import Program
 from .selection import SelectionHistory
 
@@ -21,6 +22,7 @@ class DecodeStep:
     step: int
     history: int
     steps: int
+    index_key_alignment: int = 1
 
     @property
     def prefix(self):
@@ -166,9 +168,14 @@ class MlaBlock(DecoderBlock):
         )
         weights = self.gemm("index_weights", x, self.b, self.h, heads)
         context = self.a["CONTEXT"]
+        history_rows = self.history_rows
+        if self.invocation is not None:
+            history_rows = self.b * aligned_rows(
+                self.invocation.history, cfg["INDEX_BYTES"], self.invocation.index_key_alignment,
+            )
         history = self.external(
             "index_history",
-            self.history_rows,
+            history_rows,
             cfg["INDEX_BYTES"] // 4,
             "int32",
             self.tier,
@@ -192,7 +199,7 @@ class MlaBlock(DecoderBlock):
             QUERIES=self.b,
             CONTEXT=context,
             STAGE_START=self.stage_start,
-            HISTORY_ROWS=self.history_rows,
+            HISTORY_ROWS=history_rows,
             STAGED_ROWS=self.staged_rows,
             REQUESTS=self.requests,
             **{k: v for k, v in attr.items() if k not in ("SCANS", "REFINE")},
@@ -406,6 +413,7 @@ def assemble_decode(
     providers,
     radix_scans,
     refinement,
+    index_key_alignment=1,
 ):
     layers = list(layer_plan)
     if not layers or layer_plan[layers[0]].index_source != layers[0]:
@@ -415,7 +423,7 @@ def assemble_decode(
     selections = SelectionHistory(providers)
     read_contexts = {}
     for step in range(steps):
-        invocation = DecodeStep(step, history, steps)
+        invocation = DecodeStep(step, history, steps, index_key_alignment)
         position = history + step
         trace, routes = decode_inputs(
             model, layer_plan, position, context, requests, step, selections,

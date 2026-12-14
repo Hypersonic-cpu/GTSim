@@ -9,6 +9,7 @@ import sys
 import yaml
 
 import run_qwen_simulations
+from workload.placement import resolve_placement
 from workload.report import summarize
 from workload.selection import SELECTION_FIELDS, selection_digest, selection_provider
 
@@ -136,7 +137,7 @@ def trace_window(options, inputs):
     )
 
 
-def decoder(options, inputs, execution, layer_specs=None):
+def decoder(options, inputs, execution, layer_specs=None, index_key_alignment=1):
     from workload.glm5 import assemble_decode, checkpoint_layers
     from workload.glm5_trace import load_model, sha256
     from workload.layers import decoder_layers
@@ -231,6 +232,7 @@ def decoder(options, inputs, execution, layer_specs=None):
         providers=providers,
         radix_scans=scans,
         refinement=refinement,
+        index_key_alignment=index_key_alignment,
     )
     params = program.bindings()
     return (
@@ -320,7 +322,15 @@ def main():
         if isinstance(parameters, str):
             parameters = json.loads(Path(parameters).read_text())
         parameters = mapping(parameters, "parameters")
-        placements = mapping(config.get("placement", {}), "placement")
+        placements, index_key_alignment = resolve_placement(
+            mapping(config.get("placement", {}), "placement")
+        )
+        if index_key_alignment != 1 and software.get("builder") not in {
+            "decoder.checkpoint",
+            "decoder.pre_norm_residual",
+            "glm5.synthetic_decode",
+        }:
+            raise ValueError("indexer request alignment requires a batched DSA decoder")
         if ("program" in software) == ("builder" in software):
             raise ValueError("software requires exactly one of program and builder")
         generated = None
@@ -360,6 +370,7 @@ def main():
                     config.get("inputs", {}),
                     config.get("execution", {}),
                     layer_specs,
+                    index_key_alignment,
                 )
             elif software["builder"] == "kimi.forward":
                 from workload.kimi import forward_from_config
