@@ -346,12 +346,12 @@ def read_routes(path, model, layers, first_row, queries):
     return result, meta
 
 
-def checkpoint_layers(model, layers):
+def checkpoint_layers(model, layers, splits=ATTENTION_SPLITS):
     return {
         layer: DecoderLayer(
             layer, source_layer(model, layer),
             DENSE_FFN if layer < model["first_k_dense_replace"] else MOE_FFN,
-            ATTENTION_SPLITS,
+            splits,
         )
         for layer in layers
     }

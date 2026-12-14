@@ -5,6 +5,8 @@ from .glm5_trace import kv_entry_bytes
 
 def parameters(model, trace, layer, first_row, queries, layout, splits, tile, stages, sms,
                *, index_source=None):
+    if min(splits, tile, stages, sms) < 1 or tile % 16 or model["index_topk"] % (splits * tile):
+        raise ValueError("Top-K must be divisible by splits × tile, with tiles divisible by 16")
     source, rows = trace.selection(model, layer, first_row, queries, index_source=index_source)
     return {
         "QUERIES": queries,

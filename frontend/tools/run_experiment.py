@@ -45,7 +45,7 @@ def trace_window(options, inputs):
 
     options = mapping(options, "software.parameters", {
         "model", "first_layer", "layers", "first_row", "queries", "layout",
-        "index_layout", "sms",
+        "index_layout", "sms", "splits",
     })
     inputs = mapping(inputs, "inputs", {"attention_selection", "expert_routing"})
     files = {}
@@ -63,18 +63,19 @@ def trace_window(options, inputs):
     row = options.get("first_row", 0)
     queries = options["queries"]
     sms = options["sms"]
-    if any(type(n) is not int for n in (first, count, row, queries, sms)):
-        raise ValueError("layer, row, query and SM counts must be integers")
+    splits = options.get("splits", 8)
+    if any(type(n) is not int for n in (first, count, row, queries, sms, splits)):
+        raise ValueError("layer, row, query, split and SM counts must be integers")
     if min(first, row) < 0 or min(count, queries, sms) <= 0:
         raise ValueError("layer and row starts must be nonnegative and counts positive")
     layers = list(range(first, first + count))
     routes, _ = read_routes(files["expert_routing"], model, layers, row, queries)
+    resolved_layers = checkpoint_layers(model, layers, splits)
     program, output = assemble(
         model, trace, routes, layers, row, queries, options["layout"],
-        options.get("index_layout", "fp8"), "HBM", sms,
+        options.get("index_layout", "fp8"), "HBM", sms, layer_plan=resolved_layers,
     )
     params = program.bindings()
-    resolved_layers = checkpoint_layers(model, layers)
     selected = []
     for number, layer in resolved_layers.items():
         if layer.index_source == number:

@@ -93,6 +93,8 @@ def selector_windows(kernels, workload):
             query = op["cta"] // splits
             issue = op["issue_cycle"]
             first[query] = min(issue, first.get(query, issue))
+        if selected.keys() != first.keys():
+            raise ValueError(f"layer {layer} has unmatched Top-K or gather measurements")
         for query, issue in sorted(first.items()):
             if query not in selected:
                 continue
