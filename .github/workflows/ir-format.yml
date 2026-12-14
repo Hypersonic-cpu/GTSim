@@ -19,6 +19,3 @@ jobs:
           git ls-files -z -- src include \
             | grep -zE '\.(c|cc|cpp|cxx|cu|h|hh|hpp|hxx|cuh)$' \
             | xargs -0 -r clang-format --dry-run --Werror
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"

@@ -22,7 +22,11 @@ execute_process(COMMAND "${Python3_EXECUTABLE}"
   --patch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/eventlab-channel-admission.patch"
   --patch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/eventlab-stream-retirement.patch"
   COMMAND_ERROR_IS_FATAL ANY)
-add_subdirectory("${eventlab_patched_source}" "${CMAKE_CURRENT_BINARY_DIR}/eventlab-integrated" EXCLUDE_FROM_ALL)
+if(BUILD_TESTING)
+  add_subdirectory("${eventlab_patched_source}" "${CMAKE_CURRENT_BINARY_DIR}/eventlab-integrated")
+else()
+  add_subdirectory("${eventlab_patched_source}" "${CMAKE_CURRENT_BINARY_DIR}/eventlab-integrated" EXCLUDE_FROM_ALL)
+endif()
 set(flashlab_patched_source "${CMAKE_CURRENT_BINARY_DIR}/flashlab-source")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/flashlab-sram.patch"

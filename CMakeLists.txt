@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(GTSim VERSION 0.1.0 LANGUAGES CXX)
+include(CTest)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -84,7 +85,6 @@ if(GTSIM_BUILD_IR_FRAMEWORK)
 endif()
 
 
-include(CTest)
 if(BUILD_TESTING)
   add_executable(hbf_prefetch_check tests/hbf_prefetch.cpp)
   target_link_libraries(hbf_prefetch_check PRIVATE gtsim_core)

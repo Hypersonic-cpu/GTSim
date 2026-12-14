@@ -32,7 +32,7 @@
          if(!u.command)u.command=CommandId{checked_add(next_command_,1)},next_command_=u.command->value;
          const auto command=*u.command;
          LocalTransaction tx{{command,u.op,f.address,static_cast<std::uint32_t>(u.fragments.size()*64),0,u.hint,u.group},{}};
-+        tx.command.read_data_path=requests_.at(f.parent).read_data_path;
++        if(u.op==Op::Read)tx.command.read_data_path=requests_.at(f.parent).read_data_path;
          if(u.op==Op::Write)for(const auto& fragment:u.fragments)tx.data.push_back(fragment.data);
          const auto life=std::weak_ptr<bool>(alive_);
          if(profile_)profile_->add(RuntimeCounter::HandoffAttempts);

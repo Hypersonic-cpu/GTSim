@@ -6,20 +6,36 @@ on:
 
 jobs:
   build-and-test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    env:
+      CXX: g++-14
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Initialize required submodules
         run: |
           git -c url.https://github.com/.insteadOf=git@github.com: \
-            submodule update --init --depth 1 -- \
-            3rdparty/glaze \
-            3rdparty/hbfine \
-            3rdparty/hbf-eventlab \
-            3rdparty/flashlab-sim
+            submodule update --init --recursive
+      - name: Install frontend dependencies
+        run: python -m pip install ./frontend
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGTSIM_ENABLE_RAMULATOR2=OFF -DGTSIM_ENABLE_LEGACY_TVM_TESTS=OFF
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGTSIM_NATIVE_BUILD_JOBS=2
       - name: Build
-        run: cmake --build build --parallel
-      - name: Test and verify Core Beta references
-        run: ctest --test-dir build -E '^workload_profile_boundary$' --output-on-failure
+        run: cmake --build build --parallel 2
+      - name: Run CTest and verify core references
+        run: ctest --test-dir build --parallel 2 --output-on-failure
+      - name: Verify the Qwen3 decode baseline
+        env:
+          PYTHONPATH: frontend/src
+        run: |
+          python frontend/tools/run_experiment.py configs/experiments/qwen3_b1_simple_hbm.yaml \
+            --runner build/gtsim_program --out build/qwen-regression
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          cycles = json.loads(Path("build/qwen-regression/metrics.json").read_text())["total_cycles"]
+          if cycles != 443524:
+              raise SystemExit(f"Qwen3 one-block decode: expected 443524 cycles, got {cycles}")
+          PY
