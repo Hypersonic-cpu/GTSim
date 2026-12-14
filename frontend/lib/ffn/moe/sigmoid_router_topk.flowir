@@ -21,6 +21,9 @@ flow.kernel @sigmoid_router_topk_flow schedule<explicit> target<sm90> origin<@si
   static.if <%k>0> {
     flow.dependency_rule @previous_mask from[@mask.complete] at[%wave = %wave, %k = %k-1] select<all>
   }
+  static.if <%GROUPED> {
+    flow.dependency_rule @group_candidates from[@candidates.complete] at[%wave=%wave] select<all>
+  }
   flow.dependency_rule @all_selected from[@mask.complete, @argmax.complete, @selected_max.complete] at[%wave = %wave] select<all>
   %logits, !logits_ready = flow.load_async @logits @Logits[%cta, 0]<1xE> by %producer : tensor<1xExbf16> scope<prologue>
   %logits_fp32 = flow.compute @logits_fp32 opcode<simd.cast> reads[%logits] after[@logits.complete:data] : tensor<1xExfp32> scope<prologue>
@@ -37,8 +40,8 @@ flow.kernel @sigmoid_router_topk_flow schedule<explicit> target<sm90> origin<@si
   %top_groups = flow.compute @top_groups opcode<reduce_max> reads[%group_scores] after[@group_scores.complete:data] : tensor<1xGROUP_TOPKxint32> work<GROUP_TOPKxGROUPS> scope<prologue> static.if<%GROUPED>
   %candidates = flow.compute @candidates opcode<simd.add> reads[%corrected, %top_groups] after[@corrected.complete:data, @top_groups.complete:data] : tensor<1xExfp32> scope<prologue> static.if<%GROUPED>
   flow.pipeline @loop %k = 0 to %TK step 1 depth(1) generation_counts_per_wave[1] {
-    %selected_max = flow.compute @selected_max opcode<reduce_max> reads[%corrected, %candidates] after[@corrected.complete:data, @candidates.complete:data, @mask.complete:previous_mask] : tensor<1x1xfp32> scope<pipeline> work<1xE>
-    %argmax = flow.compute @argmax opcode<simd.add> reads[%selected_max, %corrected, %candidates] after[@selected_max.complete:data, @corrected.complete:data, @candidates.complete:data] : tensor<1xExint32> scope<pipeline>
+    %selected_max = flow.compute @selected_max opcode<reduce_max> reads[%corrected, %candidates] after[@corrected.complete:data, @candidates.complete:group_candidates, @mask.complete:previous_mask] : tensor<1x1xfp32> scope<pipeline> work<1xE>
+    %argmax = flow.compute @argmax opcode<simd.add> reads[%selected_max, %corrected, %candidates] after[@selected_max.complete:data, @corrected.complete:data, @candidates.complete:group_candidates] : tensor<1xExint32> scope<pipeline>
     %mask = flow.compute @mask opcode<simd.add> reads[%argmax, %corrected] after[@argmax.complete:data, @corrected.complete:data, @mask.complete:previous_mask] : tensor<1xExfp32> scope<pipeline>
   }
   %pack_ids = flow.compute @pack_ids opcode<simd.fill> reads[] after[@argmax.complete:all_selected] : tensor<1xTKxint32> scope<epilogue>

@@ -361,6 +361,16 @@ def main():
                     config.get("execution", {}),
                     layer_specs,
                 )
+            elif software["builder"] == "kimi.forward":
+                from workload.kimi import forward_from_config
+
+                if "layers" in software:
+                    raise ValueError("kimi.forward uses the checkpoint layer pattern")
+                generated, parameters, roles, workload = forward_from_config(
+                    parameters,
+                    config.get("execution", {}),
+                    config.get("inputs", {}),
+                )
             elif software["builder"] == "kimi.kda_recurrent":
                 if "inputs" in config or "layers" in software:
                     raise ValueError(

@@ -30,7 +30,7 @@ prog.program @glm5_sparse_attention {
     %Partial, %LSE, !sparse_attention_done = prog.launch @sparse_attention
         implementation<@sparse_mla_flow>
         inputs[@Q, @KV, @Indices, @NewKV] outputs[@Partial, @LSE]
-        attrs{QUERIES=%QUERIES, CONTEXT=%CONTEXT, STAGE_START=%STAGE_START, HISTORY_ROWS=%CONTEXT, STAGED_ROWS=%QUERIES, REQUESTS=1, HQ=%HQ, KV_RANK=%KV_RANK, ROPE=%ROPE, QK_SCALE_DIM=%QK_SCALE_DIM, ENTRY_BYTES=%ENTRY_BYTES, TOPK=%TOPK, IDS=%IDS, S=%S, TILE=%TILE, STAGES=%STAGES}
+        attrs{DENSE=0, QUERIES=%QUERIES, CONTEXT=%CONTEXT, STAGE_START=%STAGE_START, HISTORY_ROWS=%CONTEXT, STAGED_ROWS=%QUERIES, REQUESTS=1, HQ=%HQ, KV_RANK=%KV_RANK, ROPE=%ROPE, QK_SCALE_DIM=%QK_SCALE_DIM, ENTRY_BYTES=%ENTRY_BYTES, TOPK=%TOPK, IDS=%IDS, S=%S, TILE=%TILE, STAGES=%STAGES}
     %O, !combine_done = prog.launch @combine
         implementation<@fa3_gqa_combine_flow>
         inputs[@Partial, @LSE] outputs[@O]

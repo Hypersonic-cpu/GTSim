@@ -117,7 +117,7 @@ class DecoderBlock:
         topk = self.model["num_experts_per_tok"]
         width = self.model["moe_intermediate_size"]
         rows = self.b * topk
-        labels = assignments.ravel().tolist()
+        labels = [expert for row in assignments for expert in map(int, row)]
         ids = self.p.parameter(self.parameter_name("ROUTE_IDS"), "index_list", labels)
         logits = self.gemm("router_logits", x, self.b, self.h, experts)
         correct = self.external("router_correction", 1, experts, "fp32")

@@ -1,0 +1,39 @@
+flow.kernel @kda_output_norm_flow schedule<explicit> target<sm90> origin<@kda_output_norm> inputs[@O, @Gate, @Weight] outputs[@Output] {
+  static.param %B : index
+  static.param %HEADS : index
+  static.param %D : index
+  static.param %EPS : fp32
+  static.param %NUM_SMS : index
+  static.let %HD = %HEADS*%D
+  static.let %ROW = floordiv(%cta,%HEADS)
+  static.let %COL = (%cta mod %HEADS)*%D
+  static.let %SCRATCH = 16*%D
+  flow.tensor @O : tensor<BxHDxbf16, row_major>
+  flow.tensor @Gate : tensor<BxHDxbf16, row_major>
+  flow.tensor @Weight : tensor<1xDxbf16, row_major>
+  flow.tensor @Output : tensor<BxHDxbf16, row_major>
+  flow.schedule_config tile(1x%Dx1) stages(1) warps(4) consumer_warps(1) producer_warp(0) warpgroup(4) matrix_tile(64x64x16)
+  flow.loop @cta %cta = 0 to %B*%HEADS step 1
+  flow.loop @wave %wave = 0 to 1 step 1
+  flow.executor %producer role<producer> organization<independent>
+  flow.buffer %scratch slots(1) access<read_write> : bytes_per_slot<%SCRATCH>
+  flow.pipeline @output_gate %k = 0 to 1 step 1 depth(1) generation_counts_per_wave[1] {
+    %o, !o_ready = flow.load_async @o @O[%ROW,%COL]<1xD> by %producer : tensor<1xDxbf16>
+    %g, !g_ready = flow.load_async @g @Gate[%ROW,%COL]<1xD> by %producer : tensor<1xDxbf16>
+    %w, !w_ready = flow.load_async @w @Weight[0,0]<1xD> by %producer : tensor<1xDxbf16>
+    %square = flow.compute @square opcode<simd.mul> reads[%o] after[@o.complete:data] : tensor<1xDxfp32>
+    %sum = flow.compute @sum opcode<reduce_sum> reads[%square] after[@square.complete:data] : tensor<1x1xfp32> work<1xD>
+    %mean_eps = flow.compute @mean_eps opcode<simd.add> reads[%sum] after[@sum.complete:data] : tensor<1x1xfp32> static.args<epsilon=%EPS>
+    %inv_rms = flow.compute @inv_rms opcode<sfu.rsqrt> reads[%mean_eps] after[@mean_eps.complete:data] : tensor<1x1xfp32>
+    %scale = flow.compute @scale opcode<simd.mul> reads[%o,%inv_rms,%w] after[@o.complete:data,@inv_rms.complete:data,@w.complete:data] : tensor<1xDxfp32> work<1xD*2>
+    %neg = flow.compute @neg opcode<simd.add> reads[%g] after[@g.complete:data] : tensor<1xDxfp32>
+    %exp = flow.compute @exp opcode<sfu.exp> reads[%neg] after[@neg.complete:data] : tensor<1xDxfp32>
+    %denom = flow.compute @denom opcode<simd.add> reads[%exp] after[@exp.complete:data] : tensor<1xDxfp32>
+    %gated = flow.compute @gated opcode<sfu.divide> reads[%scale,%denom] after[@scale.complete:data,@denom.complete:data] : tensor<1xDxfp32>
+  }
+  !out_done = flow.store_async @output reads[%gated] cast<bf16> to @Output[%ROW,%COL]<1xD> by %producer after[@gated.complete:data] scope<epilogue>
+}
+mapping.program @kda_output_norm_mapping flow<@kda_output_norm_flow> target<sm90> placement<round_robin> {
+  map.execute @producer capability<bulk_copy> -> @TMA
+  map.store @scratch -> @SMEM
+}

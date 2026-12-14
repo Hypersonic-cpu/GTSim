@@ -27,7 +27,7 @@ class DecodeStep:
         return f"s{self.step}_"
 
 
-class DsaBlock(DecoderBlock):
+class MlaBlock(DecoderBlock):
     def __init__(
         self,
         program,
@@ -109,8 +109,13 @@ class DsaBlock(DecoderBlock):
 
     def project_mla(self, x):
         q_rank = self.model["q_lora_rank"]
-        q_a = self.norm("q_a_norm", self.gemm("q_a", x, self.b, self.h, q_rank), q_rank)
-        q_b = self.gemm("q_b", q_a, self.b, q_rank, self.hq*(self.nope+self.rope))
+        q_width = self.hq * (self.nope + self.rope)
+        if q_rank is None:
+            q_a = None
+            q_b = self.gemm("query_projection", x, self.b, self.h, q_width)
+        else:
+            q_a = self.norm("q_a_norm", self.gemm("q_a", x, self.b, self.h, q_rank), q_rank)
+            q_b = self.gemm("q_b", q_a, self.b, q_rank, q_width)
         q_plain, q_rope = self.split_rotate("query_rope", q_b, self.hq, self.nope)
         rows = self.b*self.hq
         absorbed = self.grouped("q_absorb", q_plain, rows, self.nope, self.latent, self.hq,
@@ -205,7 +210,7 @@ class DsaBlock(DecoderBlock):
         )
         return indices
 
-    def attend(self, q, staged, indices, static_ids):
+    def attend(self, q, staged, indices, static_ids, *, dense=False):
         a = self.a
         history = self.external(
             "kv_history",
@@ -219,7 +224,7 @@ class DsaBlock(DecoderBlock):
         partial = self.temp("partial", prows, self.latent, "fp32")
         lse = self.temp("lse", prows, 1, "fp32")
         self.add(
-            "sparse_mla",
+            "dense_mla" if dense else "sparse_mla",
             "sparse_mla",
             [q, history, indices, staged],
             [partial, lse],
@@ -228,6 +233,7 @@ class DsaBlock(DecoderBlock):
             STAGED_ROWS=self.staged_rows,
             REQUESTS=self.requests,
             IDS=static_ids,
+            DENSE=int(dense),
             **{key: value for key, value in a.items() if key not in ("IDS", "NUM_SMS")},
         )
         combined = self.temp("combined", self.b, self.hq * self.latent)
@@ -366,7 +372,7 @@ def append_invocation(program, model, trace, routes, layer_plan, row, positions,
     for layer, spec in layer_plan.items():
         attn = parameters(model, trace, layer, row, queries, layout, spec.splits, 32, 2, sms,
                           index_source=spec.index_source)
-        block = DsaBlock(program, model, layer, attn, positions, tier, layout, sms, invocation)
+        block = MlaBlock(program, model, layer, attn, positions, tier, layout, sms, invocation)
         attention_in = block.norm("input_norm", x, h)
         q_a, q, staged = block.project_mla(attention_in)
         if spec.index_source == layer:

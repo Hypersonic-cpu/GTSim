@@ -1,0 +1,7 @@
+version: 1
+builder: kimi.forward
+parameters:
+  model: configs/software/kimi/linear_model.json
+  first_layer: 1
+  sms: 132
+  layout: bf16

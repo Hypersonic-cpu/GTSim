@@ -1,43 +1,60 @@
 flow.kernel @kda_recurrent_flow schedule<explicit> target<sm90> origin<@kda_recurrent> inputs[@Q, @K, @V, @Gate, @Beta, @Previous] outputs[@O, @Next] {
+  static.param %B : index
   static.param %HEADS : index
+  static.param %NORMALIZE_QK : index
   static.param %D : index
   static.param %NUM_SMS : index
-  static.let %STATE_ROWS = %HEADS*%D
+  static.let %HD = %HEADS*%D
+  static.let %STATE_ROWS = %B*%HD
+  static.let %TOKEN = floordiv(%cta,%HEADS)
+  static.let %HEAD = %cta mod %HEADS
+  static.let %COL = %HEAD*%D
   static.let %BASE = %cta*%D
   static.let %SCRATCH = 4*%D*%D+20*%D+32
-  flow.tensor @Q : tensor<HEADSxDxbf16, row_major>
-  flow.tensor @K : tensor<HEADSxDxbf16, row_major>
-  flow.tensor @V : tensor<HEADSxDxbf16, row_major>
-  flow.tensor @Gate : tensor<HEADSxDxfp32, row_major>
-  flow.tensor @Beta : tensor<HEADSx1xfp32, row_major>
+  flow.tensor @Q : tensor<BxHDxbf16, row_major>
+  flow.tensor @K : tensor<BxHDxbf16, row_major>
+  flow.tensor @V : tensor<BxHDxbf16, row_major>
+  flow.tensor @Gate : tensor<BxHDxfp32, row_major>
+  flow.tensor @Beta : tensor<BxHEADSxfp32, row_major>
   flow.tensor @Previous : tensor<STATE_ROWSxDxfp32, row_major>
-  flow.tensor @O : tensor<HEADSxDxbf16, row_major>
+  flow.tensor @O : tensor<BxHDxbf16, row_major>
   flow.tensor @Next : tensor<STATE_ROWSxDxfp32, row_major>
   flow.schedule_config tile(%Dx%Dx1) stages(1) warps(4) consumer_warps(1) producer_warp(0) warpgroup(4) matrix_tile(64x64x16)
-  flow.loop @cta %cta = 0 to %HEADS step 1
+  flow.loop @cta %cta = 0 to %B*%HEADS step 1
   flow.loop @wave %wave = 0 to 1 step 1
   flow.executor %producer role<producer> organization<independent>
   flow.buffer %scratch slots(1) access<read_write> : bytes_per_slot<%SCRATCH>
+  static.if <%NORMALIZE_QK> {
+    flow.dependency_rule @normalized from[@qnorm.complete,@knorm.complete] at[%wave=%wave,%k=%k] select<all>
+  }
   flow.pipeline @recurrent %k = 0 to 1 step 1 depth(1) generation_counts_per_wave[1] {
-    %q, !q_ready = flow.load_async @q @Q[%cta,0]<1xD> by %producer requires<bulk_copy_exact> : tensor<1xDxbf16>
-    %key, !k_ready = flow.load_async @key @K[%cta,0]<1xD> by %producer requires<bulk_copy_exact> : tensor<1xDxbf16>
-    %v, !v_ready = flow.load_async @v @V[%cta,0]<1xD> by %producer requires<bulk_copy_exact> : tensor<1xDxbf16>
-    %gate, !gate_ready = flow.load_async @gate @Gate[%cta,0]<1xD> by %producer requires<bulk_copy_exact> : tensor<1xDxfp32>
-    %beta, !beta_ready = flow.load_async @beta @Beta[%cta,0]<1x1> by %producer requires<bulk_copy_exact> : tensor<1x1xfp32>
+    %q, !q_ready = flow.load_async @q @Q[%TOKEN,%COL]<1xD> by %producer requires<bulk_copy_exact> : tensor<1xDxbf16>
+    %key, !k_ready = flow.load_async @key @K[%TOKEN,%COL]<1xD> by %producer requires<bulk_copy_exact> : tensor<1xDxbf16>
+    %v, !v_ready = flow.load_async @v @V[%TOKEN,%COL]<1xD> by %producer requires<bulk_copy_exact> : tensor<1xDxbf16>
+    %gate, !gate_ready = flow.load_async @gate @Gate[%TOKEN,%COL]<1xD> by %producer requires<bulk_copy_exact> : tensor<1xDxfp32>
+    %beta, !beta_ready = flow.load_async @beta @Beta[%TOKEN,%HEAD]<1x1> by %producer requires<bulk_copy_exact> : tensor<1x1xfp32>
     %state, !state_ready = flow.load_async @state @Previous[%BASE,0]<DxD> by %producer requires<bulk_copy_exact> : tensor<DxDxfp32>
+    %q2 = flow.compute @q2 opcode<simd.mul> reads[%q] after[@q.complete:data] : tensor<1xDxfp32> static.if<%NORMALIZE_QK>
+    %k2 = flow.compute @k2 opcode<simd.mul> reads[%key] after[@key.complete:data] : tensor<1xDxfp32> static.if<%NORMALIZE_QK>
+    %qsum = flow.compute @qsum opcode<reduce_sum> reads[%q2] after[@q2.complete:data] : tensor<1x1xfp32> work<1xD> static.if<%NORMALIZE_QK>
+    %ksum = flow.compute @ksum opcode<reduce_sum> reads[%k2] after[@k2.complete:data] : tensor<1x1xfp32> work<1xD> static.if<%NORMALIZE_QK>
+    %qscale = flow.compute @qscale opcode<sfu.rsqrt> reads[%qsum] after[@qsum.complete:data] : tensor<1x1xfp32> static.if<%NORMALIZE_QK>
+    %kscale = flow.compute @kscale opcode<sfu.rsqrt> reads[%ksum] after[@ksum.complete:data] : tensor<1x1xfp32> static.if<%NORMALIZE_QK>
+    %qnorm = flow.compute @qnorm opcode<simd.mul> reads[%q,%qscale] after[@q.complete:data,@qscale.complete:data] : tensor<1xDxbf16> static.if<%NORMALIZE_QK>
+    %knorm = flow.compute @knorm opcode<simd.mul> reads[%key,%kscale] after[@key.complete:data,@kscale.complete:data] : tensor<1xDxbf16> static.if<%NORMALIZE_QK>
     %decay = flow.compute @decay opcode<sfu.exp> reads[%gate] after[@gate.complete:data] : tensor<1xDxfp32>
     %decayed = flow.compute @decayed opcode<simd.mul> reads[%state,%decay] after[@state.complete:data,@decay.complete:data] : tensor<DxDxfp32>
-    %weighted_key = flow.compute @weighted_key opcode<simd.mul> reads[%key,%decayed] after[@key.complete:data,@decayed.complete:data] : tensor<DxDxfp32>
+    %weighted_key = flow.compute @weighted_key opcode<simd.mul> reads[%key,%knorm,%decayed] after[@key.complete:data,@knorm.complete:normalized,@decayed.complete:data] : tensor<DxDxfp32>
     %prediction = flow.compute @prediction opcode<reduce_sum> reads[%weighted_key] after[@weighted_key.complete:data] : tensor<1xDxfp32> work<DxD>
     %residual = flow.compute @residual opcode<simd.add> reads[%v,%prediction] after[@v.complete:data,@prediction.complete:data] : tensor<1xDxfp32>
     %delta = flow.compute @delta opcode<simd.mul> reads[%beta,%residual] after[@beta.complete:data,@residual.complete:data] : tensor<1xDxfp32>
-    %update = flow.compute @update opcode<simd.mul> reads[%key,%delta] after[@key.complete:data,@delta.complete:data] : tensor<DxDxfp32>
+    %update = flow.compute @update opcode<simd.mul> reads[%key,%knorm,%delta] after[@key.complete:data,@knorm.complete:normalized,@delta.complete:data] : tensor<DxDxfp32>
     %next = flow.compute @next opcode<simd.add> reads[%decayed,%update] after[@decayed.complete:data,@update.complete:data] : tensor<DxDxfp32>
-    %weighted_query = flow.compute @weighted_query opcode<simd.mul> reads[%q,%next] after[@q.complete:data,@next.complete:data] : tensor<DxDxfp32>
+    %weighted_query = flow.compute @weighted_query opcode<simd.mul> reads[%q,%qnorm,%next] after[@q.complete:data,@qnorm.complete:normalized,@next.complete:data] : tensor<DxDxfp32>
     %output = flow.compute @output opcode<reduce_sum> reads[%weighted_query] after[@weighted_query.complete:data] : tensor<1xDxfp32> work<DxD>
   }
   !next_done = flow.store_async @state_store reads[%next] cast<fp32> to @Next[%BASE,0]<DxD> by %producer requires<bulk_copy_exact> after[@next.complete:data] scope<epilogue>
-  !output_done = flow.store_async @output_store reads[%output] cast<bf16> to @O[%cta,0]<1xD> by %producer requires<bulk_copy_exact> after[@output.complete:data] scope<epilogue>
+  !output_done = flow.store_async @output_store reads[%output] cast<bf16> to @O[%TOKEN,%COL]<1xD> by %producer requires<bulk_copy_exact> after[@output.complete:data] scope<epilogue>
 }
 mapping.program @kda_recurrent_mapping flow<@kda_recurrent_flow> target<sm90> placement<round_robin> {
   map.execute @producer capability<bulk_copy> -> @TMA

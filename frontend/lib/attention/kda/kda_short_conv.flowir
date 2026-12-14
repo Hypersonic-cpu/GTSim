@@ -1,0 +1,42 @@
+flow.kernel @kda_short_conv_flow schedule<explicit> target<sm90> origin<@kda_short_conv> inputs[@Current, @Previous, @Weights] outputs[@Output, @Next] {
+  static.param %B : index
+  static.param %WIDTH : index
+  static.param %TAPS : index
+  static.param %NUM_SMS : index
+  static.let %TILE = 128
+  static.let %COLS = floordiv(%WIDTH,%TILE)
+  static.let %TOKEN = floordiv(%cta,%COLS)
+  static.let %COL = (%cta mod %COLS)*%TILE
+  static.let %PAST = %TAPS-1
+  static.let %STATE_ROWS = %B*%PAST
+  static.let %BASE = %TOKEN*%PAST
+  static.require <%WIDTH divisible_by %TILE, %TAPS > 1>
+  static.let %SCRATCH = 8*%TAPS*%TILE
+  flow.tensor @Current : tensor<BxWIDTHxbf16, row_major>
+  flow.tensor @Previous : tensor<STATE_ROWSxWIDTHxbf16, row_major>
+  flow.tensor @Weights : tensor<TAPSxWIDTHxbf16, row_major>
+  flow.tensor @Output : tensor<BxWIDTHxbf16, row_major>
+  flow.tensor @Next : tensor<STATE_ROWSxWIDTHxbf16, row_major>
+  flow.schedule_config tile(%TAPSx%TILEx1) stages(1) warps(4) consumer_warps(1) producer_warp(0) warpgroup(4) matrix_tile(64x64x16)
+  flow.loop @cta %cta = 0 to %B*%COLS step 1
+  flow.loop @wave %wave = 0 to 1 step 1
+  flow.executor %producer role<producer> organization<independent>
+  flow.buffer %scratch slots(1) access<read_write> : bytes_per_slot<%SCRATCH>
+  flow.pipeline @conv %k = 0 to 1 step 1 depth(1) generation_counts_per_wave[1] {
+    %past, !past_ready = flow.load_async @past @Previous[%BASE,%COL]<PASTxTILE> by %producer : tensor<PASTxTILExbf16>
+    %current, !current_ready = flow.load_async @current @Current[%TOKEN,%COL]<1xTILE> by %producer : tensor<1xTILExbf16>
+    %weights, !weights_ready = flow.load_async @weights @Weights[0,%COL]<TAPSxTILE> by %producer : tensor<TAPSxTILExbf16>
+    %product = flow.compute @product opcode<simd.mul> reads[%past,%current,%weights] after[@past.complete:data,@current.complete:data,@weights.complete:data] : tensor<TAPSxTILExfp32>
+    %sum = flow.compute @sum opcode<reduce_sum> reads[%product] after[@product.complete:data] : tensor<1xTILExfp32> work<TAPSxTILE>
+    %neg = flow.compute @neg opcode<simd.add> reads[%sum] after[@sum.complete:data] : tensor<1xTILExfp32>
+    %exp = flow.compute @exp opcode<sfu.exp> reads[%neg] after[@neg.complete:data] : tensor<1xTILExfp32>
+    %denom = flow.compute @denom opcode<simd.add> reads[%exp] after[@exp.complete:data] : tensor<1xTILExfp32>
+    %silu = flow.compute @silu opcode<sfu.divide> reads[%sum,%denom] after[@sum.complete:data,@denom.complete:data] : tensor<1xTILExfp32>
+  }
+  !output_done = flow.store_async @output reads[%silu] cast<bf16> to @Output[%TOKEN,%COL]<1xTILE> by %producer after[@silu.complete:data] scope<epilogue>
+  !next_done = flow.store_async @next reads[%past,%current] cast<bf16> to @Next[%BASE,%COL]<PASTxTILE> by %producer after[@past.complete:data,@current.complete:data] scope<epilogue>
+}
+mapping.program @kda_short_conv_mapping flow<@kda_short_conv_flow> target<sm90> placement<round_robin> {
+  map.execute @producer capability<bulk_copy> -> @TMA
+  map.store @scratch -> @SMEM
+}

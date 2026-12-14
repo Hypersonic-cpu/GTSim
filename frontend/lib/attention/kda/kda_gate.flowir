@@ -1,0 +1,44 @@
+flow.kernel @kda_gate_flow schedule<explicit> target<sm90> origin<@kda_gate> inputs[@Forget, @BetaLogits, @ALog, @DtBias] outputs[@Decay, @Beta] {
+  static.param %B : index
+  static.param %HEADS : index
+  static.param %D : index
+  static.param %NUM_SMS : index
+  static.let %HD = %HEADS*%D
+  static.let %ROW = floordiv(%cta,%HEADS)
+  static.let %HEAD = %cta mod %HEADS
+  static.let %COL = %HEAD*%D
+  static.let %SCRATCH = 16*%D+32
+  flow.tensor @Forget : tensor<BxHDxbf16, row_major>
+  flow.tensor @BetaLogits : tensor<BxHEADSxbf16, row_major>
+  flow.tensor @ALog : tensor<1xHEADSxfp32, row_major>
+  flow.tensor @DtBias : tensor<1xHDxfp32, row_major>
+  flow.tensor @Decay : tensor<BxHDxfp32, row_major>
+  flow.tensor @Beta : tensor<BxHEADSxfp32, row_major>
+  flow.schedule_config tile(1x%Dx1) stages(1) warps(4) consumer_warps(1) producer_warp(0) warpgroup(4) matrix_tile(64x64x16)
+  flow.loop @cta %cta = 0 to %B*%HEADS step 1
+  flow.loop @wave %wave = 0 to 1 step 1
+  flow.executor %producer role<producer> organization<independent>
+  flow.buffer %scratch slots(1) access<read_write> : bytes_per_slot<%SCRATCH>
+  flow.pipeline @activation %k = 0 to 1 step 1 depth(1) generation_counts_per_wave[1] {
+    %forget, !f_ready = flow.load_async @forget @Forget[%ROW,%COL]<1xD> by %producer : tensor<1xDxbf16>
+    %bias, !bias_ready = flow.load_async @bias @DtBias[0,%COL]<1xD> by %producer : tensor<1xDxfp32>
+    %a, !a_ready = flow.load_async @a @ALog[0,%HEAD]<1x1> by %producer : tensor<1x1xfp32>
+    %beta_logit, !b_ready = flow.load_async @beta_logit @BetaLogits[%ROW,%HEAD]<1x1> by %producer : tensor<1x1xbf16>
+    %biased = flow.compute @biased opcode<simd.add> reads[%forget,%bias] after[@forget.complete:data,@bias.complete:data] : tensor<1xDxfp32>
+    %exp_f = flow.compute @exp_f opcode<sfu.exp> reads[%biased] after[@biased.complete:data] : tensor<1xDxfp32>
+    %sum_f = flow.compute @sum_f opcode<simd.add> reads[%exp_f] after[@exp_f.complete:data] : tensor<1xDxfp32>
+    %softplus = flow.compute @softplus opcode<sfu.log> reads[%sum_f] after[@sum_f.complete:data] : tensor<1xDxfp32>
+    %exp_a = flow.compute @exp_a opcode<sfu.exp> reads[%a] after[@a.complete:data] : tensor<1x1xfp32>
+    %decay = flow.compute @decay opcode<simd.mul> reads[%exp_a,%softplus] after[@exp_a.complete:data,@softplus.complete:data] : tensor<1xDxfp32>
+    %neg_b = flow.compute @neg_b opcode<simd.add> reads[%beta_logit] after[@beta_logit.complete:data] : tensor<1x1xfp32>
+    %exp_b = flow.compute @exp_b opcode<sfu.exp> reads[%neg_b] after[@neg_b.complete:data] : tensor<1x1xfp32>
+    %sum_b = flow.compute @sum_b opcode<simd.add> reads[%exp_b] after[@exp_b.complete:data] : tensor<1x1xfp32>
+    %beta = flow.compute @beta opcode<sfu.divide> reads[%sum_b] after[@sum_b.complete:data] : tensor<1x1xfp32>
+  }
+  !decay_done = flow.store_async @decay_out reads[%decay] cast<fp32> to @Decay[%ROW,%COL]<1xD> by %producer after[@decay.complete:data] scope<epilogue>
+  !beta_done = flow.store_async @beta_out reads[%beta] cast<fp32> to @Beta[%ROW,%HEAD]<1x1> by %producer after[@beta.complete:data] scope<epilogue>
+}
+mapping.program @kda_gate_mapping flow<@kda_gate_flow> target<sm90> placement<round_robin> {
+  map.execute @producer capability<bulk_copy> -> @TMA
+  map.store @scratch -> @SMEM
+}
