@@ -276,20 +276,15 @@ public:
                     MemoryTier tier = MemoryTier::HBM, bool preloaded = false,
                     bool read_only = false,
                     std::optional<TileMajorLayout> tile_major = std::nullopt) {
+        return allocate_tensor(TensorMetadata{id, std::move(name), 0,
+            std::move(shape), std::move(strides), dtype, tier, preloaded,
+            read_only, tile_major});
+    }
+
+    const TensorMetadata& allocate_tensor(TensorMetadata tensor) {
         const std::uint64_t cursor = !layout_.enabled ? next_global_address_
-                                     : tier == MemoryTier::HBM ? next_hbm_
-                                                               : next_hbf_;
-        const std::uint64_t base = align_up(cursor, kAddressAlignment);
-        TensorMetadata tensor{id,
-                              std::move(name),
-                              base,
-                              std::move(shape),
-                              std::move(strides),
-                              dtype,
-                              tier,
-                              preloaded,
-                              read_only,
-                              tile_major};
+            : tensor.initial_memory_tier == MemoryTier::HBM ? next_hbm_ : next_hbf_;
+        tensor.global_base_address = align_up(cursor, kAddressAlignment);
         return register_tensor(std::move(tensor));
     }
 

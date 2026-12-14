@@ -15,10 +15,7 @@ TensorPlacement make_hbf_tensor_placement(const MemorySystemConfig&);
 
 void allocate_contiguous_tensor(TensorRegistry& registry,
                                 TensorMetadata tensor) {
-    registry.allocate_tensor(
-        tensor.id, std::move(tensor.name), std::move(tensor.shape),
-        std::move(tensor.strides), tensor.dtype, tensor.initial_memory_tier,
-        tensor.preloaded, tensor.read_only, tensor.tile_major);
+    registry.allocate_tensor(std::move(tensor));
 }
 
 TensorPlacement make_tensor_placement(const MemorySystemConfig& config,

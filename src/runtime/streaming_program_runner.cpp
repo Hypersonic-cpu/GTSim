@@ -300,7 +300,8 @@ void StreamingProgramRunner::receive_program_manifest() {
                                           wire.preloaded, wire.read_only,
                                           wire.tile_major, wire.role});
             const auto& allocated = registry_.at(wire.id);
-            timing_.logical_allocated_bytes[wire.tier] += allocated.byte_size();
+            timing_.logical_allocated_bytes[memory_tier_name(allocated.initial_memory_tier)] +=
+                allocated.byte_size();
             timing_.tensor_addresses[wire.tier].emplace(
                 wire.name, allocated.global_base_address);
             continue;
