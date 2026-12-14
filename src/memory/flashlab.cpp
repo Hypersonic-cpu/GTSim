@@ -56,7 +56,8 @@ public:
     FlashLab(const HBFConfig& c, double frequency, std::uint64_t base)
         : clock_(frequency, 1),
           base_(base),
-          capacity_(c.queue_capacity), online_config_(c.flashlab_online_read) {
+          capacity_(c.queue_capacity),
+          online_config_(c.flashlab_online_read) {
         f::SimulationSessionConfig cfg;
         cfg.enable_hbm = false;
         cfg.hbf.host.read_buffer_coalescing_enabled = true;
@@ -103,20 +104,26 @@ public:
         if (online_config_.enabled) {
             const auto& d = native_config_.hbf.device;
             online_ = std::make_unique<hbfsim::host::StaticReadController>(
-                *session_, hbfsim::host::StaticReadController::Config{
+                *session_,
+                hbfsim::host::StaticReadController::Config{
                     .stacks = d.stacks,
                     .dies = d.channels_per_stack,
                     .planes_per_die = d.planes_per_die,
                     .channels = 16,
-                    .channel_pending = static_cast<unsigned>(online_config_.pending_pages_per_channel),
-                    .mshrs_per_stack = static_cast<unsigned>(online_config_.mshrs_per_stack),
+                    .channel_pending = static_cast<unsigned>(
+                        online_config_.pending_pages_per_channel),
+                    .mshrs_per_stack =
+                        static_cast<unsigned>(online_config_.mshrs_per_stack),
                     .queue_bytes = online_config_.queue_bytes_per_stack,
-                    .total_cache_bytes = online_config_.fast_memory_bytes_per_stack,
+                    .total_cache_bytes =
+                        online_config_.fast_memory_bytes_per_stack,
                     .kv_cache_bytes = online_config_.kv_cache_bytes_per_stack,
                     .command_interval_ns = online_config_.command_interval_ns,
                     .kv_latency_ns = online_config_.fast_memory_latency_ns,
-                    .kv_bandwidth_GBps = online_config_.fast_memory_bandwidth_GBps_per_stack,
-                    .transfer_bandwidth_GBps = online_config_.transfer_bandwidth_GBps_per_stack,
+                    .kv_bandwidth_GBps =
+                        online_config_.fast_memory_bandwidth_GBps_per_stack,
+                    .transfer_bandwidth_GBps =
+                        online_config_.transfer_bandwidth_GBps_per_stack,
                     .ready_plane = online_config_.scheduler == "ready_plane",
                 });
             online_->context(epoch_, scope_);
@@ -132,8 +139,7 @@ public:
             (online_config_.enabled && r.read_path != MemoryReadPath::Host))
             throw std::invalid_argument(
                 "FlashLab static image requires valid reads");
-        if (pending_requests() >=
-            static_cast<std::size_t>(capacity_)) {
+        if (pending_requests() >= static_cast<std::size_t>(capacity_)) {
             ++stats_.admission_retries;
             return false;
         }
@@ -244,23 +250,29 @@ public:
     DeviceCounters device_counters() const override {
         DeviceCounters d;
         if (online_config_.enabled) {
-            for (const auto* name : {"nand_senses", "sense_commands", "sensed_bytes", "kv_cache_hits",
-                                     "kv_cache_misses", "merged_page_requests", "kv_admissions",
-                                     "kv_bypasses", "kv_evictions", "kv_rereferences",
-                                     "uncacheable_requests", "queue_rejections",
-                                     "sense_wait_ps", "array_busy_ps", "media_tail_ps",
-                                     "shared_transfer_ps"})
+            for (const auto* name :
+                 {"nand_senses", "sense_commands", "sensed_bytes",
+                  "kv_cache_hits", "kv_cache_misses", "merged_page_requests",
+                  "kv_admissions", "kv_bypasses", "kv_evictions",
+                  "kv_rereferences", "uncacheable_requests", "queue_rejections",
+                  "sense_wait_ps", "array_busy_ps", "media_tail_ps",
+                  "shared_transfer_ps"})
                 d.cumulative.emplace(name, 0);
-            for (const auto* name : {"channel_pending_high_water", "mshr_high_water"})
+            for (const auto* name :
+                 {"channel_pending_high_water", "mshr_high_water"})
                 d.gauges.emplace(name, 0);
             const auto& dev = native_config_.hbf.device;
             const std::array<const char*, RoleCount> role_keys{
-                "sensed_bytes_unclassified", "sensed_bytes_main_kv_history",
-                "sensed_bytes_index_key_history", "sensed_bytes_weights",
+                "sensed_bytes_unclassified",
+                "sensed_bytes_main_kv_history",
+                "sensed_bytes_index_key_history",
+                "sensed_bytes_weights",
             };
             for (std::size_t i = 0; i < role_keys.size(); ++i)
-                d.cumulative.emplace(role_keys[i], role_senses_[i] * dev.page_size_bytes);
-            d.unit_busy_ticks.resize(dev.stacks * dev.channels_per_stack * dev.planes_per_die);
+                d.cumulative.emplace(role_keys[i],
+                                     role_senses_[i] * dev.page_size_bytes);
+            d.unit_busy_ticks.resize(dev.stacks * dev.channels_per_stack *
+                                     dev.planes_per_die);
             if (!online_) return d;
             for (unsigned i = 0; i < online_->stack_count(); ++i) {
                 const auto& s = online_->stats(i);
@@ -276,25 +288,31 @@ public:
                 d.cumulative["kv_rereferences"] += s.rereferences;
                 d.cumulative["uncacheable_requests"] += s.noncacheable;
                 d.cumulative["queue_rejections"] += s.queue_rejected;
-                d.cumulative["sense_wait_ps"] += static_cast<std::uint64_t>(s.wait_ns * 1000);
-                d.cumulative["array_busy_ps"] += static_cast<std::uint64_t>(s.array_ns * 1000);
-                d.cumulative["media_tail_ps"] += static_cast<std::uint64_t>(s.media_tail_ns * 1000);
-                d.cumulative["shared_transfer_ps"] += static_cast<std::uint64_t>(s.transfer_ns * 1000);
+                d.cumulative["sense_wait_ps"] +=
+                    static_cast<std::uint64_t>(s.wait_ns * 1000);
+                d.cumulative["array_busy_ps"] +=
+                    static_cast<std::uint64_t>(s.array_ns * 1000);
+                d.cumulative["media_tail_ps"] +=
+                    static_cast<std::uint64_t>(s.media_tail_ns * 1000);
+                d.cumulative["shared_transfer_ps"] +=
+                    static_cast<std::uint64_t>(s.transfer_ns * 1000);
                 auto& channel = d.gauges["channel_pending_high_water"];
                 channel = std::max(channel, s.channel_high_water);
                 auto& mshr = d.gauges["mshr_high_water"];
                 mshr = std::max(mshr, s.mshr_high_water);
             }
             const auto& busy = online_->plane_busy_ns();
-            std::transform(busy.begin(), busy.end(), d.unit_busy_ticks.begin(), [](double ns) {
-                return static_cast<std::uint64_t>(ns * 1000);
-            });
+            std::transform(busy.begin(), busy.end(), d.unit_busy_ticks.begin(),
+                           [](double ns) {
+                               return static_cast<std::uint64_t>(ns * 1000);
+                           });
             return d;
         }
         if (!session_) {
             for (const auto* name :
-                 {"nand_senses", "sense_commands", "sensed_bytes", "setup_bytes", "setup_ps",
-                  "native_prefetch_fill_bytes", "native_resident_read_bytes"})
+                 {"nand_senses", "sense_commands", "sensed_bytes",
+                  "setup_bytes", "setup_ps", "native_prefetch_fill_bytes",
+                  "native_resident_read_bytes"})
                 d.cumulative.emplace(name, 0);
             return d;
         }
@@ -306,31 +324,42 @@ public:
             {"sense_commands", native_config_.hbf.device.grouped_geometry
                                    ? s->group_sense_commands
                                    : s->page_reads},
-            {"sensed_bytes", (native_config_.hbf.device.grouped_geometry
-                                   ? s->group_sensed_pages
-                                   : s->page_reads) * native_config_.hbf.device.page_size_bytes},
+            {"sensed_bytes",
+             (native_config_.hbf.device.grouped_geometry ? s->group_sensed_pages
+                                                         : s->page_reads) *
+                 native_config_.hbf.device.page_size_bytes},
             {"setup_bytes", 0},
             {"setup_ps", 0},
             {"native_prefetch_fill_bytes", s->prefetch_fill_bytes},
             {"native_resident_read_bytes", s->resident_read_bytes}};
         return d;
     }
-    void preload_tensor(const TensorMetadata& tensor, std::uint64_t bytes) override {
+    void preload_tensor(const TensorMetadata& tensor,
+                        std::uint64_t bytes) override {
         preload_region(tensor.global_base_address, bytes, tensor.read_only);
         if (!online_config_.enabled) return;
-        const bool main_kv = tensor.role.empty() ? std::any_of(
-                online_config_.cache_tensor_suffixes.begin(),
-                online_config_.cache_tensor_suffixes.end(),
-                [&](const auto& suffix) { return tensor.name.ends_with(suffix); })
-            : tensor.role == "main_kv_history";
+        const bool main_kv =
+            tensor.role.empty()
+                ? std::any_of(online_config_.cache_tensor_suffixes.begin(),
+                              online_config_.cache_tensor_suffixes.end(),
+                              [&](const auto& suffix) {
+                                  return tensor.name.ends_with(suffix);
+                              })
+                : tensor.role == "main_kv_history";
         Role role = Unclassified;
-        if (main_kv) role = MainKV;
-        else if (tensor.role == "index_key_history") role = IndexKey;
-        else if (tensor.role == "weights") role = Weight;
-        static_regions_.emplace(tensor.global_base_address, StaticRegion{
-            tensor.global_base_address + bytes, role,
-            main_kv && online_config_.kv_cache_bytes_per_stack != 0,
-        });
+        if (main_kv)
+            role = MainKV;
+        else if (tensor.role == "index_key_history")
+            role = IndexKey;
+        else if (tensor.role == "weights")
+            role = Weight;
+        static_regions_.emplace(
+            tensor.global_base_address,
+            StaticRegion{
+                tensor.global_base_address + bytes,
+                role,
+                main_kv && online_config_.kv_cache_bytes_per_stack != 0,
+            });
     }
     void preload_region(std::uint64_t address, std::uint64_t bytes,
                         bool readonly) override {

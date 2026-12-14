@@ -17,7 +17,8 @@ static std::map<std::string, std::uint64_t>
 link_bytes(const MemorySystem& memory, int cycle) {
     const auto stats = memory.statistics(cycle);
     std::map<std::string, std::uint64_t> bytes;
-    const auto add = [&](const std::string& name, const D2DLinkStatistics& link) {
+    const auto add = [&](const std::string& name,
+                         const D2DLinkStatistics& link) {
         bytes.emplace(name + "_forward", link.forward_bytes);
         bytes.emplace(name + "_reverse", link.reverse_bytes);
     };
@@ -104,10 +105,11 @@ std::uint64_t covered_cycles(std::vector<CycleSpan>& spans) {
 
 // Use completed DAG timestamps only. In-flight coverage includes waiting for
 // completion and is not a count of physical pipeline issue-busy cycles.
-void measure_kernel(const DAG& dag, int sms, KernelTiming& timing,
-                    const TensorRegistry& tensors,
-                    const std::vector<std::string>& measured_operations,
-                    const std::vector<std::string>& measured_memory_operations) {
+void measure_kernel(
+    const DAG& dag, int sms, KernelTiming& timing,
+    const TensorRegistry& tensors,
+    const std::vector<std::string>& measured_operations,
+    const std::vector<std::string>& measured_memory_operations) {
     std::map<std::string, std::map<int, std::vector<CycleSpan>>> pipeline_spans;
     std::map<int, CycleSpan> cta_spans;
     std::map<int, int> cta_sms;
@@ -126,20 +128,22 @@ void measure_kernel(const DAG& dag, int sms, KernelTiming& timing,
         memory_prefixes;
     for (const auto& operation : measured_memory_operations) {
         auto& samples = timing.memory_operations[operation];
-        memory_prefixes.emplace_back(timing.id + "_" + operation + "_", &samples);
+        memory_prefixes.emplace_back(timing.id + "_" + operation + "_",
+                                     &samples);
     }
     const DAGNode* last = nullptr;
     for (const auto* node : dag.nodes) {
         if (node->start < 0 || node->end < node->start) continue;
         if (auto* operation = measurement_for(*node)) {
-            if (operation->start_cycle < 0 || node->start < operation->start_cycle)
+            if (operation->start_cycle < 0 ||
+                node->start < operation->start_cycle)
                 operation->start_cycle = node->start;
             operation->end_cycle = std::max(operation->end_cycle, node->end);
             ++operation->instructions;
             operation->node_cycles += node->end - node->start;
         }
-        auto [cta, inserted] = cta_spans.try_emplace(
-            node->thread_block_id, node->start, node->end);
+        auto [cta, inserted] = cta_spans.try_emplace(node->thread_block_id,
+                                                     node->start, node->end);
         if (!inserted) {
             cta->second.first = std::min(cta->second.first, node->start);
             cta->second.second = std::max(cta->second.second, node->end);
@@ -157,9 +161,14 @@ void measure_kernel(const DAG& dag, int sms, KernelTiming& timing,
             for (const auto& [prefix, samples] : memory_prefixes) {
                 if (node->name.starts_with(prefix)) {
                     samples->push_back({
-                        tensors.at(node->matrix_id).name, node->thread_block_id,
-                        node->tile.r_off, node->tile.c_off, node->tile.r, node->tile.c,
-                        bytes_per_element(node->data_type), node->issue_cycle,
+                        tensors.at(node->matrix_id).name,
+                        node->thread_block_id,
+                        node->tile.r_off,
+                        node->tile.c_off,
+                        node->tile.r,
+                        node->tile.c,
+                        bytes_per_element(node->data_type),
+                        node->issue_cycle,
                         node->end,
                     });
                     break;
@@ -167,7 +176,8 @@ void measure_kernel(const DAG& dag, int sms, KernelTiming& timing,
             }
         }
         const auto pipeline = load || store ? "TMA" : node->pipeline_type;
-        const auto unit = load || store ? node->sm_id : node->sm_id * 4 + node->warp_id % 4;
+        const auto unit =
+            load || store ? node->sm_id : node->sm_id * 4 + node->warp_id % 4;
         pipeline_spans[pipeline][unit].emplace_back(node->start, node->end);
         if (!last || node->end > last->end) last = node;
     }
@@ -176,13 +186,15 @@ void measure_kernel(const DAG& dag, int sms, KernelTiming& timing,
     for (const auto& [cta, span] : cta_spans)
         sm_spans[cta_sms.at(cta)].push_back(span);
     timing.active_sms = sm_spans.size();
-    for (auto& [sm, spans] : sm_spans) timing.active_sm_cycles += covered_cycles(spans);
+    for (auto& [sm, spans] : sm_spans)
+        timing.active_sm_cycles += covered_cycles(spans);
     for (auto& [pipeline, units] : pipeline_spans) {
         std::uint64_t cycles = 0;
         for (auto& [unit, spans] : units) cycles += covered_cycles(spans);
         const auto unit_count = pipeline == "TMA" ? sms : sms * 4;
         const auto capacity = double(unit_count) * timing.device_cycles;
-        if (capacity > 0) timing.pipeline_inflight_fraction[pipeline] = cycles / capacity;
+        if (capacity > 0)
+            timing.pipeline_inflight_fraction[pipeline] = cycles / capacity;
     }
 
     // Trace the latest satisfied explicit predecessor of the last finishing
@@ -204,8 +216,9 @@ void measure_kernel(const DAG& dag, int sms, KernelTiming& timing,
         const auto consider = [&](int id, bool issue) {
             const auto* candidate = dag.nodes.at(static_cast<std::size_t>(id));
             const int ready = !issue ? candidate->end
-                : candidate->tma_issue_complete_cycle >= 0
-                    ? candidate->tma_issue_complete_cycle : candidate->issue_cycle;
+                              : candidate->tma_issue_complete_cycle >= 0
+                                  ? candidate->tma_issue_complete_cycle
+                                  : candidate->issue_cycle;
             if (ready > arrival && ready <= begin) {
                 predecessor = candidate;
                 arrival = ready;
@@ -300,8 +313,8 @@ void StreamingProgramRunner::receive_program_manifest() {
                                           wire.preloaded, wire.read_only,
                                           wire.tile_major, wire.role});
             const auto& allocated = registry_.at(wire.id);
-            timing_.logical_allocated_bytes[memory_tier_name(allocated.initial_memory_tier)] +=
-                allocated.byte_size();
+            timing_.logical_allocated_bytes[memory_tier_name(
+                allocated.initial_memory_tier)] += allocated.byte_size();
             timing_.tensor_addresses[wire.tier].emplace(
                 wire.name, allocated.global_base_address);
             continue;
@@ -390,7 +403,8 @@ void StreamingProgramRunner::validate_commands() const {
         } else if (command.kind == "Prefetch" ||
                    command.kind == "QueuePrefetch") {
             if (complete_at_last_node_)
-                throw std::invalid_argument("DAG completion requires asynchronous kernel prefetch");
+                throw std::invalid_argument(
+                    "DAG completion requires asynchronous kernel prefetch");
             if (!prefetch_regions_.contains(command.target) ||
                 !started_prefetches.insert(command.target).second)
                 throw std::invalid_argument(
@@ -550,10 +564,14 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
                 throw std::invalid_argument("invalid LookaheadBegin");
             lookahead_plan.distance = wire.distance;
         } else if (message.type == "LookaheadSpan" && lookahead_plan.distance) {
-            lookahead_plan.spans.push_back(decode_message<PrefetchRange>(message));
-        } else if (message.type == "LookaheadRegion" && lookahead_plan.distance) {
-            lookahead_plan.regions.push_back(decode_message<LookaheadRegion>(message));
-        } else if (message.type == "LookaheadConsumers" && lookahead_plan.distance) {
+            lookahead_plan.spans.push_back(
+                decode_message<PrefetchRange>(message));
+        } else if (message.type == "LookaheadRegion" &&
+                   lookahead_plan.distance) {
+            lookahead_plan.regions.push_back(
+                decode_message<LookaheadRegion>(message));
+        } else if (message.type == "LookaheadConsumers" &&
+                   lookahead_plan.distance) {
             auto wire = decode_message<LookaheadConsumersWire>(message);
             for (auto& consumer : wire.consumers)
                 lookahead_plan.consumers.push_back(std::move(consumer));
@@ -571,9 +589,10 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
             }
             memory_->bind_read_aliases(std::move(bindings));
 
-            if (lookahead_plan.distance &&
-                (!built.prefetch_windows.empty() || !launch.read_aliases.empty()))
-                throw std::invalid_argument("lookahead cannot be combined with another prefetch policy");
+            if (lookahead_plan.distance && (!built.prefetch_windows.empty() ||
+                                            !launch.read_aliases.empty()))
+                throw std::invalid_argument("lookahead cannot be combined with "
+                                            "another prefetch policy");
             if (!built.prefetch_windows.empty()) {
                 memory_->prepare_node_read_aliases(active_dag->nodes.size());
                 panel = std::make_unique<KernelPrefetchSession>(
@@ -611,14 +630,16 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
                 };
             if (lookahead) {
                 simulator_->tma_issue_observer = [&](int node, int now) {
-                    lookahead->issue(node, active_dag->nodes.at(node)->sm_id, now);
+                    lookahead->issue(node, active_dag->nodes.at(node)->sm_id,
+                                     now);
                 };
                 simulator_->node_completion_observer = [&](int node, int now) {
                     lookahead->complete(node, now);
                 };
             }
-            const bool terminal = complete_at_last_node_ &&
-                                  stream_state_.completed_launches + 1 == launches_.size();
+            const bool terminal =
+                complete_at_last_node_ &&
+                stream_state_.completed_launches + 1 == launches_.size();
             if (!simulator_->run_active_graph(max_cycles_, false, !terminal))
                 throw std::runtime_error("kernel execution timeout");
             simulator_->node_completion_observer = {};
@@ -630,11 +651,15 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
             launch_timing.device_cycles =
                 launch_timing.device_complete_cycle - launch_timing.start_cycle;
             const auto l2_after = l2_->read_counters();
-            launch_timing.l2_read_hit_bytes = l2_after.hit_bytes - l2_before.hit_bytes;
-            launch_timing.l2_read_merged_bytes = l2_after.merged_bytes - l2_before.merged_bytes;
-            launch_timing.l2_read_miss_bytes = l2_after.miss_bytes - l2_before.miss_bytes;
-            measure_kernel(*active_dag, simulator_->config.num_sms, launch_timing,
-                           registry_, measured_operations_, measured_memory_operations_);
+            launch_timing.l2_read_hit_bytes =
+                l2_after.hit_bytes - l2_before.hit_bytes;
+            launch_timing.l2_read_merged_bytes =
+                l2_after.merged_bytes - l2_before.merged_bytes;
+            launch_timing.l2_read_miss_bytes =
+                l2_after.miss_bytes - l2_before.miss_bytes;
+            measure_kernel(*active_dag, simulator_->config.num_sms,
+                           launch_timing, registry_, measured_operations_,
+                           measured_memory_operations_);
             if (terminal) {
                 terminal_dag_ = std::move(active_dag);
             } else {
@@ -643,8 +668,10 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
             }
             launch_timing.complete_cycle =
                 std::max(simulator_->cycle, simulator_->memory_drain_cycle);
-            for (const auto& [name, after] : link_bytes(*memory_, launch_timing.complete_cycle))
-                launch_timing.link_bytes.emplace(name, after - links_before.at(name));
+            for (const auto& [name, after] :
+                 link_bytes(*memory_, launch_timing.complete_cycle))
+                launch_timing.link_bytes.emplace(name,
+                                                 after - links_before.at(name));
             launch_timing.background_compute_cycles =
                 simulator_->background_cycles_at_device_complete -
                 background_before;
@@ -748,7 +775,8 @@ ProgramTiming StreamingProgramRunner::run() {
         timing_.link_bytes = link_bytes(*memory_, timing_.total_cycles);
         if (registry_.address_layout().enabled) {
             for (const auto tier : {MemoryTier::HBM, MemoryTier::HBF})
-                timing_.reserved_bytes.emplace(memory_tier_name(tier), registry_.reserved_bytes(tier));
+                timing_.reserved_bytes.emplace(memory_tier_name(tier),
+                                               registry_.reserved_bytes(tier));
         }
         timing_.memory_bandwidth = memory_->bandwidth_samples();
         timing_.background_cycles = memory_->background_cycles();

@@ -14,9 +14,14 @@ def compile_program(program_path, parameters, kernel_paths):
         # Program constants may provide defaults for launch overrides.
         # Remove overridden definitions so later materialization cannot
         # shadow the explicit value with the source default.
-        bindings=tuple(binding for binding in program.static.bindings
-                       if binding.id not in parameters),
-        arguments=tuple(A.StaticBinding(name, repr(value)) for name, value in parameters.items()),
+        bindings=tuple(
+            binding
+            for binding in program.static.bindings
+            if binding.id not in parameters
+        ),
+        arguments=tuple(
+            A.StaticBinding(name, repr(value)) for name, value in parameters.items()
+        ),
     )
     root = bound_resolver(static, Resolver(EMPTY, {}))
     program = bind_data_types(program, root)
@@ -25,7 +30,9 @@ def compile_program(program_path, parameters, kernel_paths):
     for path in sorted(set(map(Path, kernel_paths))):
         symbol = source_symbol(path)
         if symbol in kernels:
-            raise ValueError(f"duplicate FlowIR symbol @{symbol} in {kernels[symbol]} and {path}")
+            raise ValueError(
+                f"duplicate FlowIR symbol @{symbol} in {kernels[symbol]} and {path}"
+            )
         kernels[symbol] = path
     tensors = {tensor.id: tensor for tensor in program.tensors}
     invocations = {inv.id: inv for inv in program.launches}
@@ -47,13 +54,18 @@ def compile_program(program_path, parameters, kernel_paths):
         if not set(invocation.inputs) <= produced:
             raise ValueError(f"input has no preceding producer: {invocation.id}")
         if invocation.implementation not in kernels:
-            raise ValueError(f"{invocation.id}: unknown FlowIR symbol @{invocation.implementation}")
+            raise ValueError(
+                f"{invocation.id}: unknown FlowIR symbol @{invocation.implementation}"
+            )
         flow = parse_file(kernels[invocation.implementation])
         (kernel,) = flow.regions
         if (len(kernel.inputs), len(kernel.outputs)) != (
-            len(invocation.inputs), len(invocation.outputs)
+            len(invocation.inputs),
+            len(invocation.outputs),
         ):
-            raise ValueError(f"{invocation.id}: tensor arity differs from FlowIR kernel signature")
+            raise ValueError(
+                f"{invocation.id}: tensor arity differs from FlowIR kernel signature"
+            )
         bindings = dict(
             zip(
                 (*kernel.inputs, *kernel.outputs),
@@ -83,7 +95,9 @@ def compile_program(program_path, parameters, kernel_paths):
             )
         from .nvidia.gqa import specialize_attention
 
-        region = specialize_attention(region, root, tensors, invocation.inputs, invocation.outputs)
+        region = specialize_attention(
+            region, root, tensors, invocation.inputs, invocation.outputs
+        )
         regions.append(
             replace(
                 region,

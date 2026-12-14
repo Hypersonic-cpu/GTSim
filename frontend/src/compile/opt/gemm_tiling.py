@@ -228,7 +228,7 @@ def _rewrite_region_ir(region, tiling):
         region,
         static=static,
         config=replace(region.config, tile_shape=(bm, bn, bk), stages=tiling.stages),
-        domain=replace(region.domain, pipeline= pipeline, loops=loops),
+        domain=replace(region.domain, pipeline=pipeline, loops=loops),
         ops=tuple(ops),
         buffers=buffers,
     )
@@ -266,11 +266,17 @@ def summarize_gemm_flow(flow, arch=None, split_k=1):
     arch_by_symbol = {region.symbol: region for region in arch.regions} if arch else {}
     result = []
     for region in flow.regions:
-        if region.config.warpgroup != 1 or not any(op.kind == A.OpKind.MATRIX for op in region.ops):
+        if region.config.warpgroup != 1 or not any(
+            op.kind == A.OpKind.MATRIX for op in region.ops
+        ):
             continue
         arch_region = arch_by_symbol.get(region.symbol)
         scratch = next(
-            (buffer.bytes_per_slot for buffer in region.buffers if buffer.id == "scratch"),
+            (
+                buffer.bytes_per_slot
+                for buffer in region.buffers
+                if buffer.id == "scratch"
+            ),
             0,
         )
         resources = getattr(arch_region, "resources", None)
@@ -307,8 +313,11 @@ def validate_gemm_flow(
     if not summaries:
         raise ValueError("no small-M/grouped GEMM regions were found")
     for region, summary in zip(
-        (r for r in flow.regions if r.config.warpgroup == 1 and
-         any(o.kind == A.OpKind.MATRIX for o in r.ops)),
+        (
+            r
+            for r in flow.regions
+            if r.config.warpgroup == 1 and any(o.kind == A.OpKind.MATRIX for o in r.ops)
+        ),
         summaries,
     ):
         n = next(
@@ -339,7 +348,10 @@ def validate_gemm_flow(
                 f"{region.symbol}: shared footprint {summary.scratch_bytes} exceeds "
                 f"the {shared_limit}-byte CTA limit"
             )
-        if summary.register_bytes is not None and summary.register_bytes > register_limit:
+        if (
+            summary.register_bytes is not None
+            and summary.register_bytes > register_limit
+        ):
             raise ValueError(
                 f"{region.symbol}: register footprint {summary.register_bytes} exceeds "
                 f"the {register_limit}-byte SM limit"
@@ -355,9 +367,7 @@ def validate_gemm_flow(
         for op in region.ops:
             if op.region is None:
                 continue
-            if any(
-                isinstance(value, int) and value > 256 for value in op.region.shape
-            ):
+            if any(isinstance(value, int) and value > 256 for value in op.region.shape):
                 raise ValueError(f"{region.symbol}: {op.id} exceeds the TMA box limit")
     return summaries
 
@@ -370,9 +380,11 @@ def validate_native_gemm(arch):
     """Check the lowered Native IR invariants shared by every candidate."""
 
     for region in arch.regions:
-        matrices = [pattern for pattern in region.ops if any(
-            step.opcode == A.NativeOpcode.MMA for step in pattern.steps
-        )]
+        matrices = [
+            pattern
+            for pattern in region.ops
+            if any(step.opcode == A.NativeOpcode.MMA for step in pattern.steps)
+        ]
         if not matrices:
             continue
         for pattern in matrices:

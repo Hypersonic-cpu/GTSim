@@ -9,9 +9,7 @@ def _operation_name(header: str) -> str:
 
 
 def _is_operation(line: str) -> bool:
-    return line.lstrip().startswith(
-        ("prog.", "flow.", "arch.", "mapping.", "static.")
-    )
+    return line.lstrip().startswith(("prog.", "flow.", "arch.", "mapping.", "static."))
 
 
 def _statement_opcode(line: str) -> str:

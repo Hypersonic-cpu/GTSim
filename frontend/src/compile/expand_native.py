@@ -45,12 +45,14 @@ class NativeExpander:
         self.pipeline_variable = region.domain.pipeline.loop.variable
         self.patterns = {op.id: op for op in region.ops}
         self.executor_producers = {
-            pattern.id for pattern in region.ops
-            if pattern.steps and any(loop.variable == "executor"
-                                     for loop in pattern.steps[0].loops)
+            pattern.id
+            for pattern in region.ops
+            if pattern.steps
+            and any(loop.variable == "executor" for loop in pattern.steps[0].loops)
         }
         self.ops_by_scope = {
-            scope: tuple(op for op in region.ops if op.scope == scope) for scope in A.Scope
+            scope: tuple(op for op in region.ops if op.scope == scope)
+            for scope in A.Scope
         }
         self.warp_bases = {}
         self.next_warp = 0

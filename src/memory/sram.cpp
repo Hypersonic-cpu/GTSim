@@ -99,7 +99,8 @@ public:
         if (!descriptor.canceled_pages.insert(address / page_bytes).second)
             return false;
         const auto first = descriptor.address / page_bytes;
-        const auto last = (descriptor.address + descriptor.bytes - 1) / page_bytes;
+        const auto last =
+            (descriptor.address + descriptor.bytes - 1) / page_bytes;
         if (descriptor.canceled_pages.size() == last - first + 1) {
             queued_.erase(found);
             assert(pending_count_ > 0);
@@ -186,9 +187,11 @@ public:
         if (enabled_ && !backend_->supports_sram_paths())
             throw std::invalid_argument(
                 "native backend does not support SRAM transfer paths");
-        if (demand_priority_ && (!enabled_ ||
-            config.controller.geometry != HBFGeometryProfile::GroupedPlanes))
-            throw std::invalid_argument("demand priority requires grouped HBF SRAM");
+        if (demand_priority_ &&
+            (!enabled_ ||
+             config.controller.geometry != HBFGeometryProfile::GroupedPlanes))
+            throw std::invalid_argument(
+                "demand priority requires grouped HBF SRAM");
     }
     bool try_submit(const MemRequest& request, int now) override {
         assert(request.request_id < background_id_base);
@@ -214,8 +217,10 @@ public:
             ++region.consumers;
             if (demand_priority_ && routed.read_path == MemoryReadPath::Host &&
                 request.operation == MemoryOperation::Read)
-                cancel_pending_pages(region, request.global_addr, request.size_bytes);
-            if (routed.read_path == MemoryReadPath::Host) ++fallback_read_requests_;
+                cancel_pending_pages(region, request.global_addr,
+                                     request.size_bytes);
+            if (routed.read_path == MemoryReadPath::Host)
+                ++fallback_read_requests_;
             (routed.read_path == MemoryReadPath::Resident
                  ? resident_read_bytes_
                  : fallback_read_bytes_) += request.size_bytes;
@@ -305,8 +310,7 @@ public:
                             (address - base_) / config_.page_bytes;
                         const auto pages_per_hyperpage = groups_ * lanes_;
                         return std::tuple{
-                            page / pages_per_hyperpage,
-                            page % address_lanes_,
+                            page / pages_per_hyperpage, page % address_lanes_,
                             (page % pages_per_hyperpage) / address_lanes_};
                     };
                     return key(a.address) < key(b.address);
@@ -387,13 +391,14 @@ public:
                     continue;
                 }
                 auto& lane = pending_fills_.at(sense_unit(fill.address));
-                const auto it = lane.insert(lane.end(), {token, fill.address, fill.bytes});
+                const auto it =
+                    lane.insert(lane.end(), {token, fill.address, fill.bytes});
                 region.queued_pages.emplace(page, it);
             }
             if (region.fill_retired()) --active_fills_;
         } else {
-            const auto position = std::lower_bound(active_regions_.begin(),
-                                                   active_regions_.end(), token);
+            const auto position = std::lower_bound(
+                active_regions_.begin(), active_regions_.end(), token);
             active_regions_.insert(position, token);
         }
     }
@@ -451,10 +456,12 @@ public:
             counters.cumulative["prefetch_canceled"] =
                 prefetch_engine_.canceled();
             if (demand_priority_)
-                counters.cumulative["prefetch_canceled_pages"] = canceled_pages_;
+                counters.cumulative["prefetch_canceled_pages"] =
+                    canceled_pages_;
             counters.cumulative["resident_read_bytes"] = resident_read_bytes_;
             counters.cumulative["fallback_read_bytes"] = fallback_read_bytes_;
-            counters.cumulative["fallback_read_requests"] = fallback_read_requests_;
+            counters.cumulative["fallback_read_requests"] =
+                fallback_read_requests_;
             counters.gauges["sram_reserved_bytes"] = reserved_bytes_;
             counters.gauges["sram_peak_reserved_bytes"] = peak_reserved_bytes_;
             counters.gauges["prefetch_peak_outstanding"] = peak_active_fills_;
@@ -516,21 +523,26 @@ private:
             return started && !failed && submitted == bytes && !outstanding;
         }
         bool fill_retired() const {
-            return !started || (!outstanding &&
-                ((failed && queued_pages.empty()) || submitted + discarded == bytes));
+            return !started ||
+                   (!outstanding && ((failed && queued_pages.empty()) ||
+                                     submitted + discarded == bytes));
         }
     };
     std::size_t sense_unit(std::uint64_t address) const {
         const auto a = backend_->locate(address);
         return ((a.stack * config_.dies_per_stack + a.die) *
-                config_.planes_per_die + a.plane) / lanes_;
+                    config_.planes_per_die +
+                a.plane) /
+               lanes_;
     }
 
-    void cancel_pending_pages(Region& region, std::uint64_t address, std::uint64_t bytes) {
+    void cancel_pending_pages(Region& region, std::uint64_t address,
+                              std::uint64_t bytes) {
         const bool was_retired = region.fill_retired();
         for (auto cursor = address; cursor < address + bytes;
              cursor += config_.page_bytes - cursor % config_.page_bytes) {
-            const auto entry = region.queued_pages.find(cursor / config_.page_bytes);
+            const auto entry =
+                region.queued_pages.find(cursor / config_.page_bytes);
             if (entry == region.queued_pages.end()) continue;
             const auto fill = entry->second;
             region.discarded += fill->bytes;
@@ -546,9 +558,14 @@ private:
             while (!lane.empty()) {
                 const auto fill = lane.front();
                 auto& region = regions_.at(fill.token);
-                const MemRequest request{next_background_id_, fill.address,
-                    static_cast<int>(fill.bytes), MemoryOperation::Read,
-                    MemoryTier::HBF, {}, 0, MemoryReadPath::Prefetch};
+                const MemRequest request{next_background_id_,
+                                         fill.address,
+                                         static_cast<int>(fill.bytes),
+                                         MemoryOperation::Read,
+                                         MemoryTier::HBF,
+                                         {},
+                                         0,
+                                         MemoryReadPath::Prefetch};
                 if (!backend_->try_submit(request, time)) break;
                 background_.emplace(next_background_id_++, fill);
                 region.submitted += fill.bytes;

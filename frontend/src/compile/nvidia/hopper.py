@@ -226,7 +226,9 @@ def lower_region(flow):
         # and FP32 per-row m/ell state.
         fragments = physical_m * (6 * score_n + 4 * output_n + 8)
         registers = p.warps * 32 * base_registers * 4 + fragments
-        per_consumer = base_registers + (fragments + 4 * p.consumer_warps * 32 - 1) // (4 * p.consumer_warps * 32)
+        per_consumer = base_registers + (fragments + 4 * p.consumer_warps * 32 - 1) // (
+            4 * p.consumer_warps * 32
+        )
         if registers > 256 * 1024 or per_consumer > 255:
             # Inactive alternatives are lowered for legacy source parity.
             if not any(g.condition == "false" for g in flow.static_ifs):

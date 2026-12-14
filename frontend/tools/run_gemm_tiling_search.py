@@ -32,7 +32,9 @@ def candidates(hardware):
 
 
 def flow_variant(family, bn, bk):
-    text = (LIB / ("linear" if family == "small_m_gemm" else "ffn/moe") / f"{family}.flowir").read_text()
+    text = (
+        LIB / ("linear" if family == "small_m_gemm" else "ffn/moe") / f"{family}.flowir"
+    ).read_text()
     text = text.replace(f"@{family}_flow", f"@{family}_flow_n{bn}_k{bk}")
     for old, new in (
         ("ceildiv(%N,64)", f"ceildiv(%N,{bn})"),
@@ -62,12 +64,8 @@ def flow_variant(family, bn, bk):
 def program_variant(source, bn, bk):
     for group in GROUPS[:2]:
         for launch in group:
-            pattern = (
-                rf"(prog\.launch @{launch}\s+implementation<@\w+_flow)>"
-            )
-            source, count = re.subn(
-                pattern, rf"\g<1>_n{bn}_k{bk}>", source
-            )
+            pattern = rf"(prog\.launch @{launch}\s+implementation<@\w+_flow)>"
+            source, count = re.subn(pattern, rf"\g<1>_n{bn}_k{bk}>", source)
             assert count == 1, launch
     return source
 

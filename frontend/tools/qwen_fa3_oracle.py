@@ -33,7 +33,7 @@ def split_gqa(q, keys, values, *, block_heads, splits, tile, probability_dtype=N
             raise ValueError("invalid packed block or KV tile")
         for block in range(0, group, block_heads):
             limit = min(block_heads, group - block)
-            qb = q[b].reshape(hkv, group, d)[:, block:block + limit].float()
+            qb = q[b].reshape(hkv, group, d)[:, block : block + limit].float()
             for s in range(splits):
                 start, end = length * s // splits, length * (s + 1) // splits
                 maximum = torch.full_like(qb[:, :, 0], -torch.inf)
@@ -45,13 +45,25 @@ def split_gqa(q, keys, values, *, block_heads, splits, tile, probability_dtype=N
                     v = value[:, offset:stop].float()
                     scores = torch.bmm(qb, k.transpose(1, 2)) / sqrt(d)
                     new_max = torch.maximum(maximum, scores.amax(dim=-1))
-                    alpha = torch.zeros_like(maximum) if offset == start else (maximum - new_max).exp()
+                    alpha = (
+                        torch.zeros_like(maximum)
+                        if offset == start
+                        else (maximum - new_max).exp()
+                    )
                     p = (scores - new_max[..., None]).exp()
                     ell = alpha * ell + p.sum(dim=-1)
-                    p_pv = p if probability_dtype is None else p.to(probability_dtype).float()
+                    p_pv = (
+                        p
+                        if probability_dtype is None
+                        else p.to(probability_dtype).float()
+                    )
                     acc = alpha[..., None] * acc + torch.bmm(p_pv, v)
                     maximum = new_max
-                partial[b, s].view(hkv, group, d)[:, block:block + limit] = acc / ell[..., None]
-                lse[b, s].view(hkv, group)[:, block:block + limit] = maximum + ell.log()
+                partial[b, s].view(hkv, group, d)[:, block : block + limit] = (
+                    acc / ell[..., None]
+                )
+                lse[b, s].view(hkv, group)[:, block : block + limit] = (
+                    maximum + ell.log()
+                )
     weights = (lse - torch.logsumexp(lse, dim=1, keepdim=True)).exp()
     return (weights[..., None] * partial).sum(dim=1), partial, lse

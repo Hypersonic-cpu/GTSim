@@ -10,9 +10,18 @@ def bind_launch_geometry(region, program_static):
     """Resolve geometry used during architecture lowering, keeping CTA indices symbolic."""
     config = region.config
     sizes = (
-        *config.tile_shape, *config.matrix_shape, config.stages, config.warps,
-        config.consumer_warps, config.producer_warp, config.warpgroup,
-        *(s for buffer in region.buffers for s in (buffer.slots, buffer.bytes_per_slot)),
+        *config.tile_shape,
+        *config.matrix_shape,
+        config.stages,
+        config.warps,
+        config.consumer_warps,
+        config.producer_warp,
+        config.warpgroup,
+        *(
+            s
+            for buffer in region.buffers
+            for s in (buffer.slots, buffer.bytes_per_slot)
+        ),
     )
     if all(isinstance(size, int) for size in sizes):
         return region
@@ -26,13 +35,23 @@ def bind_launch_geometry(region, program_static):
         config,
         tile_shape=tuple(resolver.value(size) for size in config.tile_shape),
         matrix_shape=tuple(resolver.value(size) for size in config.matrix_shape),
-        **{name: resolver.value(getattr(config, name)) for name in (
-            "stages", "warps", "consumer_warps", "producer_warp", "warpgroup"
-        )},
+        **{
+            name: resolver.value(getattr(config, name))
+            for name in (
+                "stages",
+                "warps",
+                "consumer_warps",
+                "producer_warp",
+                "warpgroup",
+            )
+        },
     )
     buffers = tuple(
-        replace(buffer, slots=resolver.value(buffer.slots),
-                bytes_per_slot=resolver.value(buffer.bytes_per_slot))
+        replace(
+            buffer,
+            slots=resolver.value(buffer.slots),
+            bytes_per_slot=resolver.value(buffer.bytes_per_slot),
+        )
         for buffer in region.buffers
     )
     return replace(region, config=config, buffers=buffers)

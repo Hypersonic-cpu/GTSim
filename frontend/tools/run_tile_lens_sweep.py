@@ -29,7 +29,11 @@ def schedule_variants(directory):
         if not link.exists():
             link.symlink_to(source.resolve())
     for family in ("small_m_gemm", "grouped_gemm"):
-        template = (LIB / ("linear" if family == "small_m_gemm" else "ffn/moe") / f"{family}.flowir").read_text()
+        template = (
+            LIB
+            / ("linear" if family == "small_m_gemm" else "ffn/moe")
+            / f"{family}.flowir"
+        ).read_text()
         for bn in (128, 256):
             scratch = 2 * (16 * 16 + 16 * bn) * 2 + 16 * bn * 2
             text = template.replace(f"@{family}_flow", f"@{family}_flow_bn{bn}")

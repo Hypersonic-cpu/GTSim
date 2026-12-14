@@ -39,5 +39,8 @@ def check(value, expected=None, location="IR"):
                 f"{location}.{field.name}",
             )
         if isinstance(value, A.FlowOp) and value.kind == A.OpKind.COMPUTE:
-            if value.compute_opcode is None or value.compute_opcode.compute_resource is None:
+            if (
+                value.compute_opcode is None
+                or value.compute_opcode.compute_resource is None
+            ):
                 raise ValueError(f"{location}: expected a compute opcode")

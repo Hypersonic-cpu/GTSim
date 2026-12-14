@@ -180,12 +180,14 @@ inline void validate_memory_system_config(const MemorySystemConfig& config,
         (config.hbf.backend != HBFBackend::FlashLab ||
          config.hbf.controller.geometry != HBFGeometryProfile::GroupedPlanes ||
          config.hbf.controller.planes_per_command_group != 1 ||
-         config.hbf.prefetch_engine.enabled || config.hbf.controller.enable_read_sram ||
+         config.hbf.prefetch_engine.enabled ||
+         config.hbf.controller.enable_read_sram ||
          (online.scheduler != "fifo" && online.scheduler != "ready_plane") ||
-         std::any_of(online.cache_tensor_suffixes.begin(), online.cache_tensor_suffixes.end(),
+         std::any_of(online.cache_tensor_suffixes.begin(),
+                     online.cache_tensor_suffixes.end(),
                      [](const auto& suffix) { return suffix.empty(); }) ||
-         online.pending_pages_per_channel <= 0 ||
-         online.mshrs_per_stack <= 0 || config.hbf.controller.stacks > 32 ||
+         online.pending_pages_per_channel <= 0 || online.mshrs_per_stack <= 0 ||
+         config.hbf.controller.stacks > 32 ||
          online.queue_bytes_per_stack == 0 ||
          online.kv_cache_bytes_per_stack > online.fast_memory_bytes_per_stack ||
          online.kv_cache_bytes_per_stack % (4096 * 16) ||
@@ -194,11 +196,13 @@ inline void validate_memory_system_config(const MemorySystemConfig& config,
          online.fast_memory_latency_ns < 0 ||
          !valid_bandwidth(online.fast_memory_bandwidth_GBps_per_stack) ||
          !valid_bandwidth(online.transfer_bandwidth_GBps_per_stack))) {
-        throw std::invalid_argument("invalid FlashLab online static read configuration");
+        throw std::invalid_argument(
+            "invalid FlashLab online static read configuration");
     }
     if (config.hbf.controller.planes_per_address_group != 0 &&
         config.hbf.backend != HBFBackend::HBFine) {
-        throw std::invalid_argument("HBF address stripe override requires HBFine");
+        throw std::invalid_argument(
+            "HBF address stripe override requires HBFine");
     }
     if (config.hbf.backend != HBFBackend::Naive) {
         const auto& c = config.hbf.controller;

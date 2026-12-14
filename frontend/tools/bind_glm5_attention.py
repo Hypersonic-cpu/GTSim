@@ -13,7 +13,9 @@ def main():
     parser.add_argument("trace", type=Path)
     parser.add_argument("--model", type=Path, default=MODEL_PATH)
     parser.add_argument("--layer", type=int, required=True)
-    parser.add_argument("--layout", choices=("bf16", "packed_fp8", "raw_fp8"), required=True)
+    parser.add_argument(
+        "--layout", choices=("bf16", "packed_fp8", "raw_fp8"), required=True
+    )
     parser.add_argument("--with-indexer", action="store_true")
     parser.add_argument("--index-layout", choices=("bf16", "fp8"), default="fp8")
     parser.add_argument("--score-tile", type=int, default=256)
@@ -30,16 +32,37 @@ def main():
         parser.error("splits, tile, stages, and SM count must be positive")
     model = load_model(args.model)
     trace = load_trace(args.trace, model)
-    bindings = parameters(model, trace, args.layer, args.first_row, args.queries,
-                          args.layout, args.splits, args.tile, args.stages, args.sms)
+    bindings = parameters(
+        model,
+        trace,
+        args.layer,
+        args.first_row,
+        args.queries,
+        args.layout,
+        args.splits,
+        args.tile,
+        args.stages,
+        args.sms,
+    )
     if args.with_indexer:
         if source_layer(model, args.layer) != args.layer:
             parser.error("attach an indexer only to its full layer")
         if args.score_tile <= 0 or args.score_tile % 64 or args.scan_tile <= 0:
-            parser.error("score tile must be a positive multiple of 64 and scan tile positive")
-        bindings.update(indexer_parameters(model, trace, args.layer, args.first_row,
-                                           args.queries, args.index_layout, args.score_tile,
-                                           args.scan_tile))
+            parser.error(
+                "score tile must be a positive multiple of 64 and scan tile positive"
+            )
+        bindings.update(
+            indexer_parameters(
+                model,
+                trace,
+                args.layer,
+                args.first_row,
+                args.queries,
+                args.index_layout,
+                args.score_tile,
+                args.scan_tile,
+            )
+        )
     args.output.write_text(json.dumps(bindings, separators=(",", ":")) + "\n")
 
 

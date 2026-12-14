@@ -74,7 +74,8 @@ public:
         }
         std::vector<MemoryBandwidthSample> result;
         result.reserve(merged.size());
-        for (auto& [interval, sample] : merged) result.push_back(std::move(sample));
+        for (auto& [interval, sample] : merged)
+            result.push_back(std::move(sample));
         return result;
     }
 

@@ -407,8 +407,7 @@ bool Simulator::run(int max_cycles, bool verbose, bool drain_foreground) {
             memory_drain_cycle = drain_cycle;
             *output_stream << (drain_foreground ? "Memory drained at cycle: "
                                                 : "DAG completed at cycle: ")
-                           << drain_cycle
-                           << "\n";
+                           << drain_cycle << "\n";
             print_statistics(verbose);
             print_results();
             return true;

@@ -231,20 +231,33 @@ class ExecutionIRProducer:
             stream_id=self.plan.stream_id,
             symbol=self.plan.symbol,
             launch_overhead_cycles=self.plan.launch_overhead_cycles,
-            **({"complete_at_last_node": True}
-               if self.options.get("complete_at_last_node") else {}),
-            **({"prioritize_hbf_demand": True}
-               if self.options.get("prioritize_hbf_demand") else {}),
-            **({"measure_operations": self.options["measure_operations"]}
-               if self.options.get("measure_operations") else {}),
-            **({"measure_memory_operations": self.options["measure_memory_operations"]}
-               if self.options.get("measure_memory_operations") else {}),
+            **(
+                {"complete_at_last_node": True}
+                if self.options.get("complete_at_last_node")
+                else {}
+            ),
+            **(
+                {"prioritize_hbf_demand": True}
+                if self.options.get("prioritize_hbf_demand")
+                else {}
+            ),
+            **(
+                {"measure_operations": self.options["measure_operations"]}
+                if self.options.get("measure_operations")
+                else {}
+            ),
+            **(
+                {"measure_memory_operations": self.options["measure_memory_operations"]}
+                if self.options.get("measure_memory_operations")
+                else {}
+            ),
         )
         roles = self.options.get("tensor_roles", {})
         for tensor in self.plan.tensors:
             role = roles.get(tensor["name"])
             writer.send(
-                "TensorDef", **{k: v for k, v in tensor.items() if k != "record"},
+                "TensorDef",
+                **{k: v for k, v in tensor.items() if k != "record"},
                 **({"role": role} if role else {}),
             )
         contexts = self.options.get("hbf_read_contexts", {})
@@ -256,8 +269,11 @@ class ExecutionIRProducer:
                 sequence=launch.sequence,
                 tensor_bindings=[list(pair) for pair in launch.tensor_bindings],
                 read_aliases=list(launch.read_aliases),
-                **({"hbf_read_context": contexts[launch.launch_id]}
-                   if launch.launch_id in contexts else {}),
+                **(
+                    {"hbf_read_context": contexts[launch.launch_id]}
+                    if launch.launch_id in contexts
+                    else {}
+                ),
             )
         for prefetch in self.plan.prefetches:
             writer.send(
@@ -356,15 +372,25 @@ class ExecutionIRProducer:
 
             def emit_instruction(node):
                 nonlocal instruction_batch_bytes
-                if access_counts is not None and node.tensor is not None and node.opcode in (
-                    A.NativeOpcode.TMA_LOAD.value, A.NativeOpcode.TMA_STORE.value
+                if (
+                    access_counts is not None
+                    and node.tensor is not None
+                    and node.opcode
+                    in (A.NativeOpcode.TMA_LOAD.value, A.NativeOpcode.TMA_STORE.value)
                 ):
-                    key = "load" if node.opcode == A.NativeOpcode.TMA_LOAD.value else "store"
+                    key = (
+                        "load"
+                        if node.opcode == A.NativeOpcode.TMA_LOAD.value
+                        else "store"
+                    )
                     record = access_counts.setdefault(tensors[node.tensor].name, {})
                     record[key + "_ops"] = record.get(key + "_ops", 0) + 1
-                    element_bytes = 2 if node.dtype in (A.DataType.BF16, A.DataType.FP16) else 4
+                    element_bytes = (
+                        2 if node.dtype in (A.DataType.BF16, A.DataType.FP16) else 4
+                    )
                     record[key + "_bytes"] = (
-                        record.get(key + "_bytes", 0) + element_bytes * node.tile[2] * node.tile[3]
+                        record.get(key + "_bytes", 0)
+                        + element_bytes * node.tile[2] * node.tile[3]
                     )
                 instruction = {
                     "id": node.id,
@@ -408,13 +434,15 @@ class ExecutionIRProducer:
                     if lookahead is not None and lookahead.accepts(node.tensor):
                         consumers.append(lookahead.consumer(node))
                     elif self.options.get("prefetch_windows", True):
-                        loads.append((
-                            node.cta,
-                            node.pipeline_iteration,
-                            node.id,
-                            node.tensor,
-                            node.tile,
-                        ))
+                        loads.append(
+                            (
+                                node.cta,
+                                node.pipeline_iteration,
+                                node.id,
+                                node.tensor,
+                                node.tile,
+                            )
+                        )
                 if (
                     node.opcode == A.NativeOpcode.TMA_STORE.value
                     and node.tensor is not None

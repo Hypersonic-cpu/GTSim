@@ -101,9 +101,10 @@ public:
             if (statistics_interval_ps_) {
                 const auto time_ps = static_cast<std::uint64_t>(now) *
                                      1000000000ULL / frequency_khz_;
-                auto& bin = (use_write ? write_bandwidth_bins_ :
-                                         read_bandwidth_bins_)[
-                    time_ps / statistics_interval_ps_];
+                auto& bin =
+                    (use_write ? write_bandwidth_bins_
+                               : read_bandwidth_bins_)[time_ps /
+                                                       statistics_interval_ps_];
                 bin += transferred;
             }
 
@@ -146,10 +147,13 @@ public:
                 measured.emplace("demand_read", static_cast<std::uint64_t>(
                                                     std::llround(bytes.first)));
             if (bytes.second > 0.0)
-                measured.emplace("demand_write", static_cast<std::uint64_t>(
-                                                     std::llround(bytes.second)));
-            samples.push_back(
-                {start, start + statistics_interval_ps_, std::move(measured), {}});
+                measured.emplace(
+                    "demand_write",
+                    static_cast<std::uint64_t>(std::llround(bytes.second)));
+            samples.push_back({start,
+                               start + statistics_interval_ps_,
+                               std::move(measured),
+                               {}});
         }
         return samples;
     }

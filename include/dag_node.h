@@ -276,14 +276,16 @@ public:
                     MemoryTier tier = MemoryTier::HBM, bool preloaded = false,
                     bool read_only = false,
                     std::optional<TileMajorLayout> tile_major = std::nullopt) {
-        return allocate_tensor(TensorMetadata{id, std::move(name), 0,
-            std::move(shape), std::move(strides), dtype, tier, preloaded,
-            read_only, tile_major});
+        return allocate_tensor(TensorMetadata{
+            id, std::move(name), 0, std::move(shape), std::move(strides), dtype,
+            tier, preloaded, read_only, tile_major});
     }
 
     const TensorMetadata& allocate_tensor(TensorMetadata tensor) {
-        const std::uint64_t cursor = !layout_.enabled ? next_global_address_
-            : tensor.initial_memory_tier == MemoryTier::HBM ? next_hbm_ : next_hbf_;
+        const std::uint64_t cursor =
+            !layout_.enabled ? next_global_address_
+            : tensor.initial_memory_tier == MemoryTier::HBM ? next_hbm_
+                                                            : next_hbf_;
         tensor.global_base_address = align_up(cursor, kAddressAlignment);
         return register_tensor(std::move(tensor));
     }
@@ -503,7 +505,7 @@ public:
     bool issue_done;              // All sub-ops issued
     bool issue_deps_resolved;     // Issue dependencies already applied
     int tma_issue_complete_cycle; // Cycle when all TMA transactions issued
-    int pipeline_iteration{-1}; // Optional NativeIR loop index for profiling
+    int pipeline_iteration{-1};   // Optional NativeIR loop index for profiling
 
     // Bank conflicts
     int shared_bank_conflict_factor; // Additional cycles (0-31) for bank conflicts

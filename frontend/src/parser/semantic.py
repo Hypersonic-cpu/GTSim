@@ -407,7 +407,9 @@ def flow_region(root, mapping, static):
                 r"flow.buffer\s+%(\w+)\s+slots\((\d+|%\w+)\)\s+access<(\w+)>\s*:\s*bytes_per_slot<(\d+|%\w+)>",
                 line,
             ).groups()
-            buffers.append(A.Buffer(name, scalar(slots), A.AccessMode(access), scalar(size)))
+            buffers.append(
+                A.Buffer(name, scalar(slots), A.AccessMode(access), scalar(size))
+            )
         elif re.search(
             r"flow\.(?:store_async|load_async|compute)",
             line,
@@ -492,7 +494,9 @@ def flow_region(root, mapping, static):
     if root.name == "flow.kernel":
         ports = (*inputs, *outputs)
         if len(ports) != len(set(ports)) or not set(ports) <= {t.id for t in tensors}:
-            raise ValueError(f"{symbol}: kernel ports must name distinct declared tensors")
+            raise ValueError(
+                f"{symbol}: kernel ports must name distinct declared tensors"
+            )
     domain = A.ScheduleDomain(pipeline, tuple(loops))
     return A.FlowRegion(
         symbol,

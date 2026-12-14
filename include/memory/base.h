@@ -120,7 +120,9 @@ public:
     virtual bool prefetch_ready(std::uint64_t) const {
         return false;
     }
-    virtual int prefetch_ready_cycle(std::uint64_t) const { return -1; }
+    virtual int prefetch_ready_cycle(std::uint64_t) const {
+        return -1;
+    }
     virtual void release_prefetch(std::uint64_t) {
         throw std::invalid_argument("device does not support prefetch");
     }
@@ -158,7 +160,8 @@ public:
     virtual bool supports_prefetch() const {
         return false;
     }
-    virtual void preload_tensor(const TensorMetadata& tensor, std::uint64_t bytes) {
+    virtual void preload_tensor(const TensorMetadata& tensor,
+                                std::uint64_t bytes) {
         preload_region(tensor.global_base_address, bytes, tensor.read_only);
     }
     virtual void read_context(std::uint64_t, std::uint64_t) {}

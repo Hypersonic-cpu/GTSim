@@ -39,7 +39,10 @@ class PartitionPolicy:
             "n_slab_fit_double_buffer",
         ):
             raise ValueError("unsupported FlashAccel partition policy")
-        if self.partition_policy == "n_slab_fit_double_buffer" and self.buffer_count != 2:
+        if (
+            self.partition_policy == "n_slab_fit_double_buffer"
+            and self.buffer_count != 2
+        ):
             raise ValueError("the legacy double-buffer policy requires buffer_count=2")
         if self.buffer_count not in (1, 2):
             raise ValueError("FlashAccel SRAM policy requires one or two buffers")

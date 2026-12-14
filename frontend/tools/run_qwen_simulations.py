@@ -84,9 +84,7 @@ def plan_program(
 ):
     layouts = layouts or {}
     placements = placements or {}
-    flow = compile_program(
-        source, params, list(lib.rglob("*.flowir"))
-    )
+    flow = compile_program(source, params, list(lib.rglob("*.flowir")))
     root = bound_resolver(flow.static, Resolver(EMPTY, {})).materialize_constants()
     if gemm_tiling is not None:
         flow = apply_gemm_tiling(
@@ -223,7 +221,9 @@ def plan_program(
             "views": len(partition.views) if partition is not None else 0,
             "generated_slabs": sum(
                 len(children)
-                for children in (partition.origin_launches.values() if partition else ())
+                for children in (
+                    partition.origin_launches.values() if partition else ()
+                )
                 if len(children) > 1
             ),
             "origin_launches": partition.origin_launches
@@ -265,8 +265,13 @@ def run_streaming_interface(
         "disabled_fullhbm"
         if topology == "FullHBM"
         else (
-            "on" if ((producer_options or {}).get("lookahead_regions")
-                     or prefetch is not None and prefetch.streaming is not None) else "off"
+            "on"
+            if (
+                (producer_options or {}).get("lookahead_regions")
+                or prefetch is not None
+                and prefetch.streaming is not None
+            )
+            else "off"
         )
     )
     producer = ExecutionIRProducer(
@@ -301,7 +306,9 @@ def run_streaming_interface(
         "focus_launch": args.focus_launch,
         "focus_expert": args.focus_expert,
         "launch_overhead_cycles": plan.launch_overhead_cycles,
-        "measure_memory_operations": (producer_options or {}).get("measure_memory_operations", []),
+        "measure_memory_operations": (producer_options or {}).get(
+            "measure_memory_operations", []
+        ),
         "hbf_read_contexts": (producer_options or {}).get("hbf_read_contexts", {}),
         "tensor_roles": (producer_options or {}).get("tensor_roles", {}),
         "max_frame": args.max_frame,
@@ -466,9 +473,7 @@ def main(argv=None):
     parser.add_argument("--prefetch-config", type=Path)
     parser.add_argument("--flashaccel-config", type=Path)
     parser.add_argument("--prefetch", choices=("on", "off"))
-    parser.add_argument(
-        "--context-length", type=int, choices=(10000, 100000, 200000)
-    )
+    parser.add_argument("--context-length", type=int, choices=(10000, 100000, 200000))
     parser.add_argument("--gemm-bm", type=int)
     parser.add_argument("--gemm-bn", type=int)
     parser.add_argument("--gemm-bk", type=int)
@@ -484,20 +489,34 @@ def main(argv=None):
     parser.add_argument("--max-cycles", type=int)
     parser.add_argument("--max-frame", type=int, default=1 << 20)
     parser.add_argument("--compile-only", action="store_true")
-    parser.add_argument("--measure-memory-operation", action="append", default=[],
-                        help="Record TMA coordinates and cycles for this Flow operation name")
-    parser.add_argument("--hbf-read-contexts", type=Path,
-                        help="Map launch IDs to [history epoch, layer scope]")
+    parser.add_argument(
+        "--measure-memory-operation",
+        action="append",
+        default=[],
+        help="Record TMA coordinates and cycles for this Flow operation name",
+    )
+    parser.add_argument(
+        "--hbf-read-contexts",
+        type=Path,
+        help="Map launch IDs to [history epoch, layer scope]",
+    )
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     if not 0 < args.max_frame <= 0xFFFFFFFF:
         parser.error("--max-frame must be in [1, 4294967295]")
-    contexts = json.loads(args.hbf_read_contexts.read_text()) if args.hbf_read_contexts else {}
+    contexts = (
+        json.loads(args.hbf_read_contexts.read_text()) if args.hbf_read_contexts else {}
+    )
     roles = json.loads(args.tensor_roles.read_text()) if args.tensor_roles else {}
-    if not isinstance(roles, dict) or any(not isinstance(role, str) or not role for role in roles.values()):
-        parser.error("--tensor-roles requires a mapping from tensor names to nonempty roles")
+    if not isinstance(roles, dict) or any(
+        not isinstance(role, str) or not role for role in roles.values()
+    ):
+        parser.error(
+            "--tensor-roles requires a mapping from tensor names to nonempty roles"
+        )
     if not isinstance(contexts, dict) or any(
-        not isinstance(pair, list) or len(pair) != 2
+        not isinstance(pair, list)
+        or len(pair) != 2
         or any(type(value) is not int or not 0 <= value < 2**64 for value in pair)
         for pair in contexts.values()
     ):
@@ -512,8 +531,10 @@ def main(argv=None):
         except (SyntaxError, ValueError):
             parser.error(f"invalid Python literal for --param {name}: {value!r}")
     for name, value in (
-        ("PACK_GQA", args.pack_gqa), ("R", args.gqa_block_heads),
-        ("S", args.attention_splits), ("TILE", args.attention_kv_tile),
+        ("PACK_GQA", args.pack_gqa),
+        ("R", args.gqa_block_heads),
+        ("S", args.attention_splits),
+        ("TILE", args.attention_kv_tile),
     ):
         if value is not None:
             params[name] = value
