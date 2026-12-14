@@ -125,6 +125,8 @@ public:
                     .transfer_bandwidth_GBps =
                         online_config_.transfer_bandwidth_GBps_per_stack,
                     .ready_plane = online_config_.scheduler == "ready_plane",
+                    .channel_by_physical_plane =
+                        online_config_.channel_by_physical_plane,
                 });
             online_->context(epoch_, scope_);
             online_->observe_senses([this](std::uint64_t local_address) {

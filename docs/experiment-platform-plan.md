@@ -124,6 +124,20 @@ layers:
 - 多步 decode 在同一个 streaming session 里按 step 运行，分别维护 Main KV 和 Indexer Key。每层为每个 request 保留一段连续且独立的历史和追加地址，追加时按 step 定位到 request 段内的行。层级指标覆盖整批，selector-to-gather 指标按 request 报告。第一版采用预加载历史与有界 HBM append 区，后续 step 能读取先前 append 的数据。容量耗尽时返回明确错误。完整页聚合、NAND program、writeback 和读写竞争由支持写入的 backend 后续验收。
 - 建立 simple HBM、HBFSim 和 HBFine 的命名对照配置。先确定可以共同表达的几何、队列、link、映射和时钟参数。报告 native page buffer、command grouping、merge 和 SRAM 等实现差异。F/M 数量留给具体实验 YAML。策略消融固定 backend、拓扑、放置和输入。HBM-only 放置实验记录实际容量，跨配置对比核对选择 hash 及逻辑 launch 和访问足迹。
 
+## HBFSim 与 HBFine 对照
+
+[对照实验](../configs/experiments/backend_comparison/) 使用同一份两 request、三层、两步的 decode probe。两个配置都把 `weights`、`main_kv_history` 和 `index_key_history` 放在 HBF，将 live KV 追加及 activation 放在 HBM。运行方法与下文相同，分别传入 `backend_comparison/flashlab.yaml` 和 `backend_comparison/hbfine.yaml`。
+
+| 参数 | 两者共同设置 |
+| --- | --- |
+| GPU 与拓扑 | H100 1980 MHz，CoLocated，1 个 16 GiB HBM stack，4 个 HBF stack |
+| HBF 几何和容量 | 每 stack 8 dies、每 die 96 planes、每 plane 342 blocks、每 block 192 pages、每页 4 KiB、每 command 1 plane。可寻址 HBF 容量 826,244,333,568 B。 |
+| 地址映射 | 页号按 stack、die、plane、plane 内页的顺序轮转。Controller 通道按 die-major physical plane ID 对 16 取模。两者使用同一 tensor allocator 和 HBF base。 |
+| 时延和带宽 | 4 µs NAND sense，75 µs program 参数，768 GB/s/stack 读 payload 目标。同一套 HBM 与 GPU–HBM/HBF link 带宽、时延和队列。 |
+| Policy | 静态只读数据，关闭 prefetch、read SRAM 和 KV cache。 |
+
+FlashLab 以页为单位准入、合并 miss 并发出 NAND 命令，限制每 channel 的待发页数及每 stack 的 MSHR 和排队字节。80 ns 的 channel 发令间隔对应 819.2 GB/s/stack 的理论满页发令速率，decoded payload 端口另按 768 GB/s/stack 限速。HBFine 以 64 B beat 为单位排队和传输，使用每 channel 的端口和每 bank 的 native page buffer。FlashLab 的 NAND 数据通路包含 OOB、ECC 及内部链路排队。HBFine 在该配置使用自身的默认内部时序。共同的规格用于控制实验变量，两个 backend 的有效读延迟、实际带宽、合并和缓存行为仍由各自模型决定。
+
 ## 集成 HBFWeave
 
 以 `related/hbf-weave` 的实现提交 `7d7b527` 为来源，在当前 FlowIR/frontend 路径上分组件移植。先引入 FlashLab 的 online static-read controller、FIFO、同页请求合并、背压、完成事件和计数器。保留现有 FlashLab 路径为回归对照。native patch 和 GTSim adapter 一起验收，固定依赖 revision。

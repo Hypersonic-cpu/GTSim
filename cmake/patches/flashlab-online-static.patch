@@ -102,7 +102,7 @@ new file mode 100644
 index 0000000..58bcb34
 --- /dev/null
 +++ b/src/host/static_read_controller.hpp
-@@ -0,0 +1,430 @@
+@@ -0,0 +1,432 @@
 +#pragma once
 +
 +#include "physical/simulation_session.hpp"
@@ -135,6 +135,7 @@ index 0000000..58bcb34
 +        double command_interval_ns = 125, kv_latency_ns = 50,
 +               kv_bandwidth_GBps = 640, transfer_bandwidth_GBps = 512;
 +        bool ready_plane = false;
++        bool channel_by_physical_plane = false;
 +    };
 +
 +    struct StackStats {
@@ -467,6 +468,7 @@ index 0000000..58bcb34
 +    }
 +
 +    unsigned channel_id(unsigned plane) const {
++        if (config_.channel_by_physical_plane) return plane % config_.channels;
 +        const auto die = plane / config_.planes_per_die;
 +        const auto local = plane % config_.planes_per_die;
 +        return (local * config_.dies + die) % config_.channels;

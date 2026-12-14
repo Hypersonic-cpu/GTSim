@@ -66,6 +66,7 @@ struct FlashLabOnlineReadConfig {
     double fast_memory_latency_ns{50};
     double fast_memory_bandwidth_GBps_per_stack{640};
     double transfer_bandwidth_GBps_per_stack{512};
+    bool channel_by_physical_plane{};
 };
 
 struct HBFConfig {
