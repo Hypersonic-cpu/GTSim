@@ -2,6 +2,8 @@
 #include "memory/clock.h"
 #include <host/static_read_controller.hpp>
 #include <physical/simulation_session.hpp>
+#include <array>
+#include <map>
 #include <queue>
 #include <deque>
 #include <unordered_map>
@@ -17,7 +19,21 @@ class FlashLab final : public MemoryBackend {
     int capacity_;
     FlashLabOnlineReadConfig online_config_;
     std::uint64_t epoch_{}, scope_{};
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> cacheable_regions_;
+    enum Role { Unclassified, MainKV, IndexKey, Weight, RoleCount };
+    struct StaticRegion {
+        std::uint64_t end;
+        Role role;
+        bool cacheable;
+    };
+    std::map<std::uint64_t, StaticRegion> static_regions_;
+    std::array<std::uint64_t, RoleCount> role_senses_{};
+
+    const StaticRegion* static_region(std::uint64_t address) const {
+        auto region = static_regions_.upper_bound(address);
+        if (region == static_regions_.begin()) return nullptr;
+        --region;
+        return address < region->second.end ? &region->second : nullptr;
+    }
     std::unordered_map<std::uint64_t, MemRequest> online_requests_;
     std::unique_ptr<f::SimulationSession> session_;
     std::unique_ptr<hbfsim::host::StaticReadController> online_;
@@ -104,6 +120,10 @@ public:
                     .ready_plane = online_config_.scheduler == "ready_plane",
                 });
             online_->context(epoch_, scope_);
+            online_->observe_senses([this](std::uint64_t local_address) {
+                const auto* region = static_region(base_ + local_address);
+                ++role_senses_[region ? region->role : Unclassified];
+            });
         }
     }
     bool try_submit(const MemRequest& r, int now) override {
@@ -120,11 +140,8 @@ public:
         const double at = clock_.first_edge_at_or_after(now) / 1000.0;
         if (online_config_.enabled) {
             initialize();
-            const bool cacheable = std::any_of(
-                cacheable_regions_.begin(), cacheable_regions_.end(),
-                [&](const auto& range) {
-                    return r.global_addr >= range.first && r.global_addr < range.second;
-                });
+            const auto* region = static_region(r.global_addr);
+            const bool cacheable = region && region->cacheable;
             if (!online_->submit(r.request_id, r.global_addr - base_,
                                  r.size_bytes, cacheable, at)) {
                 ++stats_.admission_retries;
@@ -237,6 +254,12 @@ public:
             for (const auto* name : {"channel_pending_high_water", "mshr_high_water"})
                 d.gauges.emplace(name, 0);
             const auto& dev = native_config_.hbf.device;
+            const std::array<const char*, RoleCount> role_keys{
+                "sensed_bytes_unclassified", "sensed_bytes_main_kv_history",
+                "sensed_bytes_index_key_history", "sensed_bytes_weights",
+            };
+            for (std::size_t i = 0; i < role_keys.size(); ++i)
+                d.cumulative.emplace(role_keys[i], role_senses_[i] * dev.page_size_bytes);
             d.unit_busy_ticks.resize(dev.stacks * dev.channels_per_stack * dev.planes_per_die);
             if (!online_) return d;
             for (unsigned i = 0; i < online_->stack_count(); ++i) {
@@ -294,17 +317,20 @@ public:
     }
     void preload_tensor(const TensorMetadata& tensor, std::uint64_t bytes) override {
         preload_region(tensor.global_base_address, bytes, tensor.read_only);
-        if (!online_config_.enabled || !online_config_.kv_cache_bytes_per_stack)
-            return;
-        const bool cacheable = tensor.role.empty() ? std::any_of(
+        if (!online_config_.enabled) return;
+        const bool main_kv = tensor.role.empty() ? std::any_of(
                 online_config_.cache_tensor_suffixes.begin(),
                 online_config_.cache_tensor_suffixes.end(),
                 [&](const auto& suffix) { return tensor.name.ends_with(suffix); })
             : tensor.role == "main_kv_history";
-        if (cacheable) {
-            cacheable_regions_.emplace_back(tensor.global_base_address,
-                                            tensor.global_base_address + bytes);
-        }
+        Role role = Unclassified;
+        if (main_kv) role = MainKV;
+        else if (tensor.role == "index_key_history") role = IndexKey;
+        else if (tensor.role == "weights") role = Weight;
+        static_regions_.emplace(tensor.global_base_address, StaticRegion{
+            tensor.global_base_address + bytes, role,
+            main_kv && online_config_.kv_cache_bytes_per_stack != 0,
+        });
     }
     void preload_region(std::uint64_t address, std::uint64_t bytes,
                         bool readonly) override {

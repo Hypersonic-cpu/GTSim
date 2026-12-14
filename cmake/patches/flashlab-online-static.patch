@@ -102,7 +102,7 @@ new file mode 100644
 index 0000000..58bcb34
 --- /dev/null
 +++ b/src/host/static_read_controller.hpp
-@@ -0,0 +1,424 @@
+@@ -0,0 +1,430 @@
 +#pragma once
 +
 +#include "physical/simulation_session.hpp"
@@ -158,6 +158,10 @@ index 0000000..58bcb34
 +            stack.channels.resize(config_.channels);
 +            stack.lines.resize(sets_ * config_.associativity);
 +        }
++    }
++
++    void observe_senses(std::function<void(std::uint64_t)> observer) {
++        sense_observer_ = std::move(observer);
 +    }
 +
 +    void context(std::uint64_t epoch, std::uint64_t scope) {
@@ -481,6 +485,7 @@ index 0000000..58bcb34
 +        ch.command_ready = at + config_.command_interval_ns;
 +        auto& stats = s.stats;
 +        ++stats.senses;
++        if (sense_observer_) sense_observer_(page * page_bytes);
 +        stats.wait_ns += sense.array_start_ns - p.arrival;
 +        stats.array_ns += sense.array_finish_ns - sense.array_start_ns;
 +        stats.media_tail_ns += sense.data_ready_ns - sense.array_finish_ns;
@@ -516,6 +521,7 @@ index 0000000..58bcb34
 +
 +    physical::SimulationSession& media_;
 +    Config config_;
++    std::function<void(std::uint64_t)> sense_observer_;
 +    std::size_t sets_;
 +    std::vector<Stack> stacks_;
 +    std::vector<double> plane_busy_ns_;

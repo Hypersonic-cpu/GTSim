@@ -722,11 +722,6 @@ void StreamingProgramRunner::execute_command(const CommandDef& command) {
                                                 simulator_->cycle);
     } else if (command.kind == "StreamSynchronize") {
         synchronize_memory();
-        timing_.link_bytes = link_bytes(*memory_, timing_.total_cycles);
-        if (registry_.address_layout().enabled) {
-            for (const auto tier : {MemoryTier::HBM, MemoryTier::HBF})
-                timing_.reserved_bytes.emplace(memory_tier_name(tier), registry_.reserved_bytes(tier));
-        }
     } else if (command.kind == "RecordEvent") {
         const auto inserted =
             events_.emplace(command.target, timing_.total_cycles).second;
@@ -749,6 +744,11 @@ ProgramTiming StreamingProgramRunner::run() {
         const auto end = transport_.receive();
         require_type(end, "ProgramEnd");
         synchronize_memory();
+        timing_.link_bytes = link_bytes(*memory_, timing_.total_cycles);
+        if (registry_.address_layout().enabled) {
+            for (const auto tier : {MemoryTier::HBM, MemoryTier::HBF})
+                timing_.reserved_bytes.emplace(memory_tier_name(tier), registry_.reserved_bytes(tier));
+        }
         timing_.memory_bandwidth = memory_->bandwidth_samples();
         timing_.background_cycles = memory_->background_cycles();
         timing_.prefetch_capacity_stalls = memory_->prefetch_capacity_stalls();
