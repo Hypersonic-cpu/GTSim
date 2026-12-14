@@ -1,5 +1,6 @@
 import unittest
 
+from workload.selection import SelectionHistory, SelectionQuery, SyntheticSelection
 from workload.selection import selection_digest, uniform_ids
 
 
@@ -21,3 +22,31 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(ids, self.sample(1, previous=previous, overlap=6))
         with self.assertRaisesRegex(ValueError, "not enough new IDs"):
             self.sample(1, previous=range(32), overlap=0)
+
+    def test_skew_and_retention_across_layers_and_steps(self):
+        for distribution in ("zipf", "hot_cold"):
+
+            def generate():
+                provider = SyntheticSelection(
+                    seed=24,
+                    distribution=distribution,
+                    exponent=1.5,
+                    hot_fraction=0.25,
+                    hot_probability=0.9,
+                    layer_retention=1.0,
+                    step_retention=1.0,
+                )
+                sample = SelectionHistory({"attention": provider})
+                for step in range(2):
+                    for layer in range(2):
+                        sample.select(
+                            SelectionQuery(
+                                "attention", 0, step, layer, 0, 0, 64 + step, 8
+                            )
+                        )
+                return sample.records
+
+            records = generate()
+            self.assertEqual(records, generate())
+            self.assertTrue(all(record[-1] == records[0][-1] for record in records))
+            self.assertGreater(sum(token < 16 for token in records[0][-1]), 4)

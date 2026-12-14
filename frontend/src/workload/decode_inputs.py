@@ -1,0 +1,73 @@
+"""Bind logical selections and selector costs to the decoder's batched rows."""
+
+import numpy as np
+
+from .glm5_trace import SelectionTrace
+from .layers import MOE_FFN
+from .selection import SelectionQuery
+
+
+def decode_inputs(
+    model,
+    layer_plan,
+    position,
+    capacity,
+    requests,
+    step,
+    selection,
+    radix_scans,
+    refinement,
+):
+    top_k = model["index_topk"]
+    if not top_k <= position + 1 <= capacity <= model["max_position_embeddings"]:
+        raise ValueError(
+            "decode history cannot support the requested Top-K or model context"
+        )
+    sources = sorted({layer.index_source for layer in layer_plan.values()})
+    indices = {layer: [] for layer in sources}
+    routes = {layer: [] for layer, spec in layer_plan.items() if spec.ffn == MOE_FFN}
+    for request in range(requests):
+        for layer in sources:
+            indices[layer].append(
+                selection.select(
+                    SelectionQuery(
+                        "attention",
+                        request,
+                        step,
+                        layer,
+                        0,
+                        0,
+                        position + 1,
+                        top_k,
+                    )
+                )
+            )
+        for layer in routes:
+            routes[layer].append(
+                selection.select(
+                    SelectionQuery(
+                        "router",
+                        request,
+                        step,
+                        layer,
+                        0,
+                        0,
+                        model["n_routed_experts"],
+                        model["num_experts_per_tok"],
+                    )
+                )
+            )
+    shape = (len(sources), requests)
+    trace = SelectionTrace(
+        {"context_length": capacity, "inference_stage": "decode"},
+        np.array(sources, dtype=np.int32),
+        np.full(requests, position, dtype=np.int32),
+        np.array(list(indices.values()), dtype=np.int32),
+        np.zeros(shape, dtype=np.int32),
+        np.full(shape, position + 1, dtype=np.int32),
+        np.full(shape, radix_scans, dtype=np.int32),
+        np.full(shape, refinement, dtype=np.int32),
+    )
+    return trace, {
+        layer: np.array(rows, dtype=np.int32) for layer, rows in routes.items()
+    }

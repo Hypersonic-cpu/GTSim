@@ -7,6 +7,7 @@ from compile import compile_program, lower_flow
 from native_helpers import expand_arch
 from parser import ast as A
 from workload.layers import decoder_layers
+from workload.selection import SyntheticSelection
 
 try:
     import numpy
@@ -49,8 +50,10 @@ class DecoderSessionTests(unittest.TestCase):
             history=128,
             requests=2,
             steps=2,
-            attention_seed=42,
-            router_seed=2,
+            providers={
+                "attention": SyntheticSelection(42),
+                "router": SyntheticSelection(2),
+            },
             radix_scans=2,
             refinement=0,
         )

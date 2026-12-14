@@ -119,7 +119,8 @@ layers:
 
 ## 输入、状态和内存对照
 
-- 定义一份有版本的选择输入，记录 `request_id / step / layer_id / query_id` 和有序的逻辑 Token 或 Expert ID。GLM 现有 archive 通过 adapter 提供 trace replay。Synthetic 先支持固定 seed、uniform 和一个可控 overlap 模式。固定逻辑 ID 顺序和选择 hash，记录 trace 来源与成本模型。GPU 图仍计入 Indexer scan、Top-K 和 Router 的成本。选择结果只能在相应依赖满足后消费。
+- 选择输入记录 `stream / request / step / layer / query / ids`，其中 `ids` 为有序逻辑 Token 或 Expert ID。Decode 的 `attention_selection` 和 `expert_routing` 各自选择 provider。设置 `provider: trace` 和 `path` 可直接读取一次实验生成的 `selection.json`，两条 stream 可引用同一个文件。GLM 历史 prefill archive 仍通过原来的入口回放。GPU 图仍计入 Indexer scan、Top-K 和 Router 成本，并在对应生产者完成后消费选择。
+- [合成选择示例](../configs/experiments/selection/correlated.yaml) 展示 `uniform`、`zipf` 和 `hot_cold` 的共同接口。Zipf 的 `exponent` 作用于按 ID 排列的 rank。Hot/Cold 把概率质量 `hot_probability` 分配给范围开头的 `hot_fraction`。两条 stream 都支持 `layer_retention` 和 `step_retention`，分别统计性保留前一个产生选择的层及上一 step 的同层 ID，再从当前有效范围补齐。保留比例是概率，实际 overlap 还受有限 Top-K 与补足采样影响。Uniform 也支持既有的精确 `layer_overlap`，与概率保留互斥。
 - IndexShare 由软件配置声明来源。统计 overlap 由输入产生。分别校验 causal range、重复 ID、每个 query 的有效 Top-K、每层 KV 地址空间和 routed expert 工作量。IndexShare 可以跨层传递索引，同一逻辑 Token 在不同 request 或 layer 的 KV 仍分别分配。
 - 多步 decode 在同一个 streaming session 里按 step 运行，分别维护 Main KV 和 Indexer Key。每层为每个 request 保留一段连续且独立的历史和追加地址，追加时按 step 定位到 request 段内的行。层级指标覆盖整批，selector-to-gather 指标按 request 报告。第一版采用预加载历史与有界 HBM append 区，后续 step 能读取先前 append 的数据。容量耗尽时返回明确错误。完整页聚合、NAND program、writeback 和读写竞争由支持写入的 backend 后续验收。
 - 建立 simple HBM、HBFSim 和 HBFine 的命名对照配置。先确定可以共同表达的几何、队列、link、映射和时钟参数。报告 native page buffer、command grouping、merge 和 SRAM 等实现差异。F/M 数量留给具体实验 YAML。策略消融固定 backend、拓扑、放置和输入。HBM-only 放置实验记录实际容量，跨配置对比核对选择 hash 及逻辑 launch 和访问足迹。

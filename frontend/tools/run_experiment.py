@@ -10,7 +10,7 @@ import yaml
 
 import run_qwen_simulations
 from workload.report import summarize
-from workload.selection import selection_digest
+from workload.selection import SELECTION_FIELDS, selection_digest, selection_provider
 
 
 def mapping(value, name, allowed=None):
@@ -136,7 +136,7 @@ def trace_window(options, inputs):
     )
 
 
-def synthetic_decode(options, inputs, execution, layer_specs=None):
+def decoder(options, inputs, execution, layer_specs=None):
     from workload.glm5 import assemble_decode, checkpoint_layers
     from workload.glm5_trace import load_model, sha256
     from workload.layers import decoder_layers
@@ -166,31 +166,17 @@ def synthetic_decode(options, inputs, execution, layer_specs=None):
         },
     )
     if execution.get("phase") != "decode":
-        raise ValueError("synthetic decoder requires execution.phase: decode")
+        raise ValueError("decoder requires execution.phase: decode")
     requests, steps = execution["batch_size"], execution["steps"]
     inputs = mapping(inputs, "inputs", {"attention_selection", "expert_routing"})
-    attention = mapping(
-        inputs["attention_selection"],
-        "attention_selection",
-        {
-            "provider",
-            "distribution",
-            "seed",
-            "layer_overlap",
-        },
-    )
-    routing = mapping(
-        inputs["expert_routing"],
-        "expert_routing",
-        {
-            "provider",
-            "distribution",
-            "seed",
-        },
-    )
-    for spec in (attention, routing):
-        if (spec.get("provider"), spec.get("distribution")) != ("synthetic", "uniform"):
-            raise ValueError("GLM decode inputs require uniform synthetic providers")
+    providers, input_hashes = {}, {}
+    for stream, prefix in (
+        ("attention", "attention_selection"),
+        ("router", "expert_routing"),
+    ):
+        providers[stream], digest = selection_provider(inputs[prefix])
+        if digest is not None:
+            input_hashes[prefix] = digest
     selector = mapping(
         options["selector_cost"], "selector_cost", {"scans", "refinement"}
     )
@@ -210,7 +196,7 @@ def synthetic_decode(options, inputs, execution, layer_specs=None):
             or count < 1
             or first + count > model["num_hidden_layers"]
         ):
-            raise ValueError("invalid synthetic decode layer interval")
+            raise ValueError("invalid decode layer interval")
         layers = list(range(first, first + count))
     else:
         if options.keys() & {"first_layer", "layers"}:
@@ -229,12 +215,7 @@ def synthetic_decode(options, inputs, execution, layer_specs=None):
         or refinement < 0
         or min(sms, history, scans, requests, steps) < 1
     ):
-        raise ValueError("invalid synthetic decode geometry or selector cost")
-    overlap = attention.get("layer_overlap")
-    if overlap is not None and (
-        type(overlap) is not int or not 0 <= overlap <= model["index_topk"]
-    ):
-        raise ValueError("layer_overlap must count IDs between zero and Top-K")
+        raise ValueError("invalid decode geometry or selector cost")
     layout, index_layout = options["layout"], options.get("index_layout", "fp8")
     program, output, selected, contexts = assemble_decode(
         model,
@@ -245,11 +226,9 @@ def synthetic_decode(options, inputs, execution, layer_specs=None):
         history=history,
         requests=requests,
         steps=steps,
-        attention_seed=attention["seed"],
-        router_seed=routing["seed"],
+        providers=providers,
         radix_scans=scans,
         refinement=refinement,
-        layer_overlap=overlap,
     )
     params = program.bindings()
     return (
@@ -264,6 +243,7 @@ def synthetic_decode(options, inputs, execution, layer_specs=None):
             "layers": layers,
             "positions": list(range(history, history + steps)),
             "selection_records": selected,
+            "input_sha256": input_hashes,
             "selector_cost": selector,
             "requests": requests,
             "hbf_read_contexts": contexts,
@@ -367,7 +347,7 @@ def main():
                     raise ValueError(
                         "decoder.pre_norm_residual requires software.layers"
                     )
-                generated, parameters, roles, workload = synthetic_decode(
+                generated, parameters, roles, workload = decoder(
                     parameters,
                     config.get("inputs", {}),
                     config.get("execution", {}),
@@ -436,7 +416,7 @@ def main():
             args.out / "selection.json",
             {
                 "version": 1,
-                "fields": ["stream", "request", "step", "layer", "query", "ids"],
+                "fields": SELECTION_FIELDS,
                 "records": selected,
             },
         )

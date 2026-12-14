@@ -5,92 +5,14 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .decode_inputs import decode_inputs
 from .glm5_bind import indexer_parameters, parameters
-from .glm5_trace import SelectionTrace, source_layer
+from .glm5_trace import source_layer
 from .layers import DENSE_FFN, MOE_FFN, DecoderLayer
 from .program import Program
-from .selection import uniform_ids
+from .selection import SelectionHistory
 
 ATTENTION_SPLITS = 8
-
-
-def synthetic_decode_inputs(
-    model,
-    layers,
-    history,
-    attention_seed,
-    router_seed,
-    radix_scans,
-    refinement,
-    *,
-    layer_overlap=None,
-    layer_plan=None,
-    requests=1,
-    step=0,
-    capacity=None,
-):
-    """Bind one causal query per request for a decode step."""
-    topk = model["index_topk"]
-    if capacity is None:
-        capacity = history + 1
-    if not topk <= history + 1 <= capacity <= model["max_position_embeddings"]:
-        raise ValueError(
-            "decode history cannot support the requested Top-K or model context"
-        )
-    layer_plan = layer_plan or checkpoint_layers(model, layers)
-    sources = sorted({layer.index_source for layer in layer_plan.values()})
-    records = []
-    ids = {layer: [] for layer in sources}
-    routes = {layer: [] for layer, spec in layer_plan.items() if spec.ffn == MOE_FFN}
-    for request in range(requests):
-        previous = None
-        for layer in sources:
-            chosen = uniform_ids(
-                attention_seed,
-                "attention",
-                request,
-                step,
-                layer,
-                0,
-                0,
-                history + 1,
-                topk,
-                previous=previous,
-                overlap=layer_overlap,
-            )
-            ids[layer].append(chosen)
-            records.append(["attention", request, step, layer, 0, chosen])
-            previous = chosen
-        for layer in routes:
-            chosen = uniform_ids(
-                router_seed,
-                "router",
-                request,
-                step,
-                layer,
-                0,
-                0,
-                model["n_routed_experts"],
-                model["num_experts_per_tok"],
-            )
-            routes[layer].append(chosen)
-            records.append(["router", request, step, layer, 0, chosen])
-    shape = (len(sources), requests)
-    trace = SelectionTrace(
-        {"context_length": capacity, "inference_stage": "decode"},
-        np.array(sources, dtype=np.int32),
-        np.full(requests, history, dtype=np.int32),
-        np.array(list(ids.values()), dtype=np.int32),
-        np.zeros(shape, dtype=np.int32),
-        np.full(shape, history + 1, dtype=np.int32),
-        np.full(shape, radix_scans, dtype=np.int32),
-        np.full(shape, refinement, dtype=np.int32),
-    )
-    return (
-        trace,
-        {layer: np.array(rows, dtype=np.int32) for layer, rows in routes.items()},
-        records,
-    )
 
 
 @dataclass(frozen=True)
@@ -604,37 +526,24 @@ def assemble_decode(
     history,
     requests,
     steps,
-    attention_seed,
-    router_seed,
+    providers,
     radix_scans,
     refinement,
-    layer_overlap=None,
 ):
     layers = list(layer_plan)
     if not layers or layer_plan[layers[0]].index_source != layers[0]:
         raise ValueError("Start at a layer that computes its index")
     context = history + steps
     program = decoder_program(model, "glm5_decode", requests, context)
-    records = []
+    selections = SelectionHistory(providers)
     read_contexts = {}
     for step in range(steps):
         invocation = DecodeStep(step, history, steps)
         position = history + step
-        trace, routes, selected = synthetic_decode_inputs(
-            model,
-            layers,
-            position,
-            attention_seed,
-            router_seed,
-            radix_scans,
-            refinement,
-            layer_overlap=layer_overlap,
-            layer_plan=layer_plan,
-            requests=requests,
-            step=step,
-            capacity=context,
+        trace, routes = decode_inputs(
+            model, layer_plan, position, context, requests, step, selections,
+            radix_scans, refinement,
         )
-        records.extend(selected)
         output = append_invocation(
             program,
             model,
@@ -654,7 +563,7 @@ def assemble_decode(
                 step,
                 len(read_contexts),
             )
-    return program, output, records, read_contexts
+    return program, output, selections.records, read_contexts
 
 
 

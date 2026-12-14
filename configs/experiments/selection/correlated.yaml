@@ -1,0 +1,24 @@
+version: 1
+software: configs/software/glm5/decoder_probe.yaml
+hardware:
+  architecture: configs/v0.1.0/h100-sxm.yaml
+  memory: configs/v0.1.0/memory_full_hbm-0F5M.yaml
+execution:
+  phase: decode
+  batch_size: 2
+  initial_context_length: 128
+  steps: 2
+inputs:
+  attention_selection:
+    provider: synthetic
+    distribution: zipf
+    seed: 42
+    exponent: 1.2
+    step_retention: 0.8
+  expert_routing:
+    provider: synthetic
+    distribution: hot_cold
+    seed: 43
+    hot_fraction: 0.25
+    hot_probability: 0.8
+    step_retention: 0.5
