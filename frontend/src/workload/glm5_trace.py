@@ -15,6 +15,10 @@ DATASET_REVISION = "81bdb339f6ea1b4ae13adfd2d44cb1047ccdc15b"
 
 def load_model(path=MODEL_PATH):
     model = json.loads(path.read_text())
+    if model.get("indexer_mode") == "independent":
+        if "indexer_types" in model:
+            raise ValueError("An independent indexer model must omit indexer_types")
+        model["indexer_types"] = ["full"] * model["num_hidden_layers"]
     pattern = model["indexer_types"]
     if len(pattern) != model["num_hidden_layers"] or pattern[0] != "full":
         raise ValueError("Invalid model indexer pattern")

@@ -1,0 +1,18 @@
+version: 1
+builder: decoder.pre_norm_residual
+parameters:
+  model: configs/software/deepseek/v32_model.json
+  layout: bf16
+  index_layout: bf16
+  sms: 132
+  top_k: 64
+  selector_cost: {scans: 2, refinement: 0}
+layers:
+  - id: l0
+    attention:
+      implementation: dsa_mla.split_kv
+      parameters: {splits: 2}
+  - id: l1
+    attention:
+      implementation: dsa_mla.split_kv
+      parameters: {splits: 2}
