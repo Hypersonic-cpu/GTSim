@@ -18,12 +18,14 @@ output.parent.mkdir(parents=True, exist_ok=True)
 # Always apply/check the exact patch chain. Only replace files whose contents
 # changed, so CMake regeneration does not rebuild every native translation unit.
 with tempfile.TemporaryDirectory(prefix='native-staging-', dir=output.parent) as temporary:
-    staged = Path(temporary) / 'source'
+    staging = Path(temporary)
+    staged = staging / 'source'
     shutil.copytree(source, staged, ignore=shutil.ignore_patterns('.git', '__pycache__'))
+    # Apply at a repository root so Git cannot skip paths outside the current prefix.
+    git = ['git', '--git-dir', str(staging / 'git'), '--work-tree', str(staged)]
+    subprocess.run([*git, 'init', '--quiet', '--template='], cwd=staged, check=True)
     for patch in args.patch:
-        path = str(patch.resolve())
-        subprocess.run(['git', 'apply', '--check', path], cwd=staged, check=True)
-        subprocess.run(['git', 'apply', path], cwd=staged, check=True)
+        subprocess.run([*git, 'apply', str(patch.resolve())], cwd=staged, check=True)
     manifest = output / '.gtsim-integration-files.json'
     old_files = json.loads(manifest.read_text()) if manifest.exists() else []
     files = []
