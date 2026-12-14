@@ -28,14 +28,15 @@ frontend/
   asm/                         # 可独立运行的完整程序和微基准
     qwen3/one_block.progir
     glm5/dsa_attention.progir
-    microbench/sparse_mla.progir
-    reference/gemm/two_gemms.progir
+    glm5/sparse_attention.progir
+    gemm/reference/two_gemms.progir
   lib/                         # 目录内只有 .flowir 源文件
     attention/
       gqa/
       dsa_mla/
+      kda/
     ffn/
-      dense/
+      common/
       moe/
     linear/
     common/
@@ -56,27 +57,20 @@ validation/results/            # 生成的 IR、运行记录和结果
 
 ## 实验 YAML
 
-实验入口接收一份 YAML，引用软件配置与现有硬件 YAML。下面是计划中的格式，字段名用于实施验收。
+实验入口接收一份实验 YAML。实验文件引用软件配置与现有硬件 YAML。以下探针使用合成模型尺寸，便于验证调度和 KV 状态。正式模型的尺寸和 dtype 记录在软件配置引用的 model profile 中。
 
 ```yaml
-# configs/experiments/dsa_decode.yaml
+# configs/experiments/decoder_multistep_probe.yaml
 version: 1
-software: configs/software/dsa_mixed.yaml
+software: configs/software/glm5/decoder_probe.yaml
 hardware:
   architecture: configs/v0.1.0/h100-sxm.yaml
-  memory: configs/memconf/dsa_reference.yaml
-placement:
-  main_kv_history: HBF
-  index_key_history: HBF
-  main_kv_append: HBM
-  index_key_append: HBM
-  activations: HBM
-  weights: HBM
+  memory: configs/v0.1.0/memory_full_hbm-0F5M.yaml
 execution:
   phase: decode
-  batch_size: 1
-  initial_context_length: 8192
-  steps: 4
+  batch_size: 2
+  initial_context_length: 128
+  steps: 2
 inputs:
   attention_selection:
     provider: synthetic
@@ -89,41 +83,37 @@ inputs:
 ```
 
 ```yaml
-# configs/software/dsa_mixed.yaml
+# configs/software/glm5/decoder_probe.yaml
 version: 1
 builder: decoder.pre_norm_residual
-dimensions:
-  hidden_size: 4096
-  activation_dtype: bf16
+parameters:
+  model: configs/software/glm5/decoder_probe_model.json
+  layout: bf16
+  index_layout: bf16
+  sms: 132
+  selector_cost: {scans: 2, refinement: 0}
 layers:
   - id: l0
     attention:
       implementation: dsa_mla.split_kv
-      parameters:
-        indexer: {heads: 32, head_dim: 128, key_format: packed_fp8, top_k: 2048}
-        kv: {latent_dim: 512, rope_dim: 64, format: packed_fp8}
-        splits: 8
+      parameters: {splits: 2}
     ffn:
       implementation: dense_swiglu.gemm_chain
-      parameters: {intermediate_size: 11008}
   - id: l1
     attention:
       implementation: dsa_mla.split_kv
+      parameters: {splits: 2}
       inputs: {indices: l0.attention.indices}
-      parameters:
-        kv: {latent_dim: 512, rope_dim: 64, format: packed_fp8}
-        splits: 8
     ffn:
       implementation: moe_swiglu.grouped_gemm
-      parameters:
-        expert_intermediate_size: 2048
-        routed_experts: 128
-        experts_per_token: 8
-        shared_experts: 1
-        router: sigmoid_topk
+  - id: l2
+    attention:
+      implementation: dsa_mla.split_kv
+      parameters: {splits: 2}
+      inputs: {indices: l0.attention.indices}
 ```
 
-`l0` 生成索引。`l1` 通过显式依赖复用它，仍读取本层独立的 Main KV。替换 FFN 实现无需调整 Attention 或硬件配置。固定案例可改用 `program: frontend/asm/qwen3/one_block.progir` 和 `parameters`，与 `builder` 模式二选一，共用同一 lowering 与 runner。实现 ID 由 frontend 中一张显式表解析到 builder 和 FlowIR kernel。计划中的 YAML 是配置入口，模型与算子实现保留在代码和 FlowIR 中。
+`l0` 生成索引并运行 Dense FFN。`l1` 和 `l2` 显式复用 `l0` 的索引，各自读取独立的 Main KV。`l1` 运行 MoE，`l2` 只执行 Attention。多 request 在同一 session 内逐 step 按序执行，每次 launch 处理一个 request。固定案例用 `program` 和 `parameters` 直接选择端到端 ProgIR，例如 [Qwen b1](../configs/software/qwen3/b1.yaml)。
 
 路径统一相对仓库根目录。解析阶段校验实现、参数、目标能力、端口绑定与索引来源。固定 checkpoint 的软件配置记录来源和版本，示例里的数值仅用于说明配置结构。Workload 组装时给 tensor 声明逻辑角色，placement 按角色解析到逐 tensor 放置，再交给现有 allocator 和 backend。运行前保存 resolved config，检查 tensor 布局、容量与 backend 能力。超容量和不支持的组合在实验结果中有明确状态。
 
@@ -153,3 +143,21 @@ Ready-plane 作为同一 controller 的可选调度。KV cache 作为独立开�
 **平台首版以 M0–M3 为交付线。** 交付一套可复现的 runner、软件与硬件配置样例、跨 backend 对照和验证用例。接入 Attention 或 FFN 的改动应落在 frontend，接入 HBF controller 策略的改动应落在 memory adapter 或 native controller。
 
 实验清单记录 GTSim 与依赖版本、输入和软件配置 hash、命令及运行状态。结果按 kernel、layer、step 输出 cycles、selector-to-gather 时间、逻辑需求字节、link 字节、NAND senses、cache/queue counters 和分 tier 容量。支持物理读取计数时，按 Main KV、Indexer Key 和权重报告 NAND sensed bytes，并注明 cache 与合并请求的归属口径。backend 缺少的计数标为不可用。按需增加 per-plane 指标和写回统计，分别报告 DAG completion 与 memory drain。报告明确测量范围和成本来源，区分 replay、synthetic decode 与真机校准。
+
+
+## 可运行案例与结果
+
+从仓库根目录运行以下命令。DSA 合成输入和 GLM trace 绑定需要安装 `frontend[glm-trace]`。
+
+```sh
+PYTHONPATH=frontend/src python3 frontend/tools/run_experiment.py \
+  configs/experiments/decoder_multistep_probe.yaml \
+  --runner build/gtsim_program --out validation/results/decoder-multistep
+```
+
+- [Sparse MLA 单变量对照](../configs/experiments/sparse_mla/) 共用一个软件配置和完整的逻辑索引序列。四个 FlashLab 案例仅切换调度和 cache。HBFine 与 FlashLab 的几何与拓扑不同，跨 backend 结果用于路径验收。FlashLab 在线模式在 NAND sense 发出时按所属页归类，合并的消费者共记一次。HBFine 与 FlashLab 既有路径报告已有总量，缺少页归属时 `nand_sensed_bytes_by_role` 为 `null`。
+- [FlashLab 多步 decode](../configs/experiments/decoder_multistep_flashlab.yaml) 复用 simple HBM 探针的层序列和选择 seed。Main KV 与 Indexer Key 的历史页放在 HBF，追加状态保留在 HBM。该对照可核对两个 backend 的选择 hash。
+- [DeepSeek v3.2 Attention 探针](../configs/experiments/deepseek_v32_attention_probe.yaml) 用固定 checkpoint 的维度，令两层各自执行 Indexer。探针配置使用 BF16 和 Top-K 64，测量范围为 Attention 子图。 [checkpoint 配置](https://huggingface.co/deepseek-ai/DeepSeek-V3.2/blob/ecea77f188a446a72e5edbc4b41de9c3764be7f0/config.json)
+- [Kimi KDA 递归窗口](../configs/experiments/kimi_kda_window.yaml) 选择 checkpoint 的第 1–3 层，使用已投影输入，测量状态读取、衰减、更新与输出收缩。每层和 request 拥有独立状态。MLA、输入投影、短卷积与 FFN 在该测量范围之外。 [checkpoint 配置](https://huggingface.co/moonshotai/Kimi-Linear-48B-A3B-Instruct/blob/828c457507a517f8252384e73dd4f178cccfdbe2/config.json)
+
+`resolved_config.json` 保存版本、输入、硬件配置和哈希，`selection.json` 保存可用的逻辑选择记录，`result.json` 保存模拟器结果，`metrics.json` 保存按 kernel、layer 和 step 汇总的指标。设置 `measure_selector: false` 可关闭逐操作时序采样。模拟周期是所选 timing 模板和硬件配置的结果。
