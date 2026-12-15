@@ -261,7 +261,14 @@ class ExecutionIRProducer:
                 **({"role": role} if role else {}),
             )
         contexts = self.options.get("hbf_read_contexts", {})
+        tensor_ids = {tensor["name"]: tensor["id"] for tensor in self.plan.tensors}
         for launch in self.plan.launches:
+            context = contexts.get(launch.launch_id)
+            hbf_context = {"hbf_read_context": context[:2]} if context else {}
+            if context and len(context) == 4:
+                hbf_context["hbf_lookahead_tensors"] = [
+                    tensor_ids[name] for name in context[2:]
+                ]
             writer.send(
                 "LaunchDef",
                 id=launch.launch_id,
@@ -269,11 +276,7 @@ class ExecutionIRProducer:
                 sequence=launch.sequence,
                 tensor_bindings=[list(pair) for pair in launch.tensor_bindings],
                 read_aliases=list(launch.read_aliases),
-                **(
-                    {"hbf_read_context": contexts[launch.launch_id]}
-                    if launch.launch_id in contexts
-                    else {}
-                ),
+                **hbf_context,
             )
         for prefetch in self.plan.prefetches:
             writer.send(

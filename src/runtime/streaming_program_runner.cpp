@@ -53,6 +53,7 @@ struct LaunchDefWire {
     std::vector<std::array<int, 2>> tensor_bindings;
     std::vector<std::string> read_aliases;
     std::optional<std::array<std::uint64_t, 2>> hbf_read_context;
+    std::optional<std::array<int, 2>> hbf_lookahead_tensors;
 };
 struct CommandDefWire {
     std::string kind, target;
@@ -331,6 +332,24 @@ void StreamingProgramRunner::receive_program_manifest() {
             launch.sequence = wire.sequence;
             launch.read_aliases = wire.read_aliases;
             launch.hbf_read_context = wire.hbf_read_context;
+            if (wire.hbf_lookahead_tensors) {
+                const auto [source_id, target_id] = *wire.hbf_lookahead_tensors;
+                const auto& source = registry_.at(source_id);
+                const auto& target = registry_.at(target_id);
+                if (!launch.hbf_read_context || source_id == target_id ||
+                    source.initial_memory_tier != MemoryTier::HBF ||
+                    target.initial_memory_tier != MemoryTier::HBF ||
+                    !source.preloaded || !source.read_only ||
+                    !target.preloaded || !target.read_only ||
+                    source.shape != target.shape ||
+                    source.strides != target.strides ||
+                    source.dtype != target.dtype)
+                    throw std::invalid_argument(
+                        "invalid HBF lookahead tensor pair");
+                launch.hbf_read_lookahead = HBFReadLookahead{
+                    source.global_base_address, target.global_base_address,
+                    source.byte_size()};
+            }
             for (const auto& binding : wire.tensor_bindings)
                 launch.bindings.emplace_back(binding[0], binding[1]);
             launches_.emplace(launch.id, launch);
@@ -495,7 +514,7 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
     assert(launch.sequence == stream_state_.completed_launches);
     if (launch.hbf_read_context) {
         const auto [epoch, scope] = *launch.hbf_read_context;
-        memory_->set_hbf_read_context(epoch, scope);
+        memory_->set_hbf_read_context(epoch, scope, launch.hbf_read_lookahead);
     }
     timing_.state_history.at(launch.id).push_back("QUEUED");
     transport_.send_json(make_typed_json(

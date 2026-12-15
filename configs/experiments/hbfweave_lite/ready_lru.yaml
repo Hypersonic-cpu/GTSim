@@ -1,0 +1,22 @@
+version: 1
+software: configs/software/glm5/decoder_probe.yaml
+hardware:
+  architecture: configs/v0.1.0/h100-sxm.yaml
+  memory: configs/memconf/hbfweave_lite/ready_lru.yaml
+placement:
+  main_kv_history: HBF
+execution:
+  phase: decode
+  batch_size: 2
+  initial_context_length: 1021
+  steps: 3
+inputs:
+  attention_selection:
+    provider: synthetic
+    distribution: uniform
+    seed: 42
+    step_retention: 0.75
+  expert_routing:
+    provider: synthetic
+    distribution: uniform
+    seed: 43

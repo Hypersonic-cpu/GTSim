@@ -498,9 +498,21 @@ def main():
             command.extend(["--measure-memory-operation", operation])
     if workload.get("index_sources"):
         context_file = args.out / "hbf_read_contexts.json"
+        contexts = workload.get("hbf_read_contexts")
+        if contexts:
+            next_layer = dict(zip(workload["layers"], workload["layers"][1:]))
+            for step, layer in (
+                (step, layer)
+                for step in range(len(workload["positions"]))
+                for layer in next_layer
+            ):
+                launch = f"s{step}_l{layer}_sparse_mla"
+                pair = [f"l{layer}_kv_history", f"l{next_layer[layer]}_kv_history"]
+                if all(placements.get(tensor) == "HBF" for tensor in pair):
+                    contexts[launch] = [*contexts[launch], *pair]
         write_json(
             context_file,
-            workload.get("hbf_read_contexts")
+            contexts
             or {
                 f"l{layer}_sparse_mla": [0, scope]
                 for scope, layer in enumerate(workload["layers"])

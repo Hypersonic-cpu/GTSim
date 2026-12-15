@@ -67,6 +67,8 @@ struct FlashLabOnlineReadConfig {
     double fast_memory_bandwidth_GBps_per_stack{640};
     double transfer_bandwidth_GBps_per_stack{512};
     bool channel_by_physical_plane{};
+    std::string cache_admission{"history_second_reference"};
+    bool layer_lookahead_prefetch{};
 };
 
 struct HBFConfig {
@@ -177,6 +179,11 @@ inline void validate_memory_system_config(const MemorySystemConfig& config,
             "capacity");
     }
     const auto& online = config.hbf.flashlab_online_read;
+    if (online.layer_lookahead_prefetch &&
+        (!online.enabled || online.scheduler != "ready_plane" ||
+         !online.kv_cache_bytes_per_stack))
+        throw std::invalid_argument(
+            "FlashLab lookahead requires ready-plane and KV cache capacity");
     if (online.enabled &&
         (config.hbf.backend != HBFBackend::FlashLab ||
          config.hbf.controller.geometry != HBFGeometryProfile::GroupedPlanes ||
@@ -184,6 +191,9 @@ inline void validate_memory_system_config(const MemorySystemConfig& config,
          config.hbf.prefetch_engine.enabled ||
          config.hbf.controller.enable_read_sram ||
          (online.scheduler != "fifo" && online.scheduler != "ready_plane") ||
+         (online.cache_admission != "lru" &&
+          online.cache_admission != "history" &&
+          online.cache_admission != "history_second_reference") ||
          std::any_of(online.cache_tensor_suffixes.begin(),
                      online.cache_tensor_suffixes.end(),
                      [](const auto& suffix) { return suffix.empty(); }) ||

@@ -112,8 +112,9 @@ public:
                  bool bypass_cache, const MemorySystemConfig& memory_config,
                  double core_frequency_mhz, const TensorRegistry& tensors);
 
-    void set_hbf_read_context(std::uint64_t epoch, std::uint64_t scope) {
-        if (hbf_) hbf_->read_context(epoch, scope);
+    void set_hbf_read_context(std::uint64_t epoch, std::uint64_t scope,
+                              std::optional<HBFReadLookahead> lookahead) {
+        if (hbf_) hbf_->read_context(epoch, scope, lookahead);
     }
 
     L2Cache* l2() const {

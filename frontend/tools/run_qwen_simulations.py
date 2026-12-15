@@ -498,7 +498,7 @@ def main(argv=None):
     parser.add_argument(
         "--hbf-read-contexts",
         type=Path,
-        help="Map launch IDs to [history epoch, layer scope]",
+        help="Map launch IDs to an epoch and scope, optionally followed by two lookahead tensor names",
     )
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -516,11 +516,14 @@ def main(argv=None):
         )
     if not isinstance(contexts, dict) or any(
         not isinstance(pair, list)
-        or len(pair) != 2
-        or any(type(value) is not int or not 0 <= value < 2**64 for value in pair)
+        or len(pair) not in (2, 4)
+        or any(type(value) is not int or not 0 <= value < 2**64 for value in pair[:2])
+        or any(not isinstance(name, str) or not name for name in pair[2:])
         for pair in contexts.values()
     ):
-        parser.error("--hbf-read-contexts requires a mapping to pairs of uint64 values")
+        parser.error(
+            "--hbf-read-contexts requires [epoch, scope] and optional source/target tensor names"
+        )
     params = json.loads(args.params.read_text()) if args.params else {}
     for assignment in args.param:
         name, separator, value = assignment.partition("=")

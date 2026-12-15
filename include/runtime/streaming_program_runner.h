@@ -28,6 +28,7 @@ private:
         std::vector<std::pair<int, int>> bindings;
         std::vector<std::string> read_aliases;
         std::optional<std::array<std::uint64_t, 2>> hbf_read_context;
+        std::optional<HBFReadLookahead> hbf_read_lookahead;
     };
     struct CommandDef {
         std::string kind;

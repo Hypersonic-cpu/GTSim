@@ -419,6 +419,25 @@ void flash_online_static_contract() {
     check(hit.size() == 1 && hit[0].id == 32 && reads.stats(0).cache_hits == 1,
           "admitted page did not persist across layer contexts");
 }
+
+void flash_lookahead_contract() {
+    f::SimulationSession media(static_read_media());
+    OnlineStatic reads(media, {.stacks = 1, .dies = 1, .planes_per_die = 16,
+                               .kv_cache_bytes = 16 * 4096, .ready_plane = true});
+    reads.suggest_prefetch(4096);
+    reads.step(0);
+    check(reads.stats(0).senses == 0, "speculation ran without demand");
+    check(reads.submit(1, 0, 64, true, 1), "demand read rejected");
+    check(reads.step(1).empty() && reads.pending_prefetches() == 1,
+          "idle plane did not overlap speculation with demand");
+    check(reads.step(10000).size() == 1 && reads.pending_prefetches() == 0,
+          "speculation produced a GPU response or failed to retire");
+    reads.context(0, 1);
+    check(reads.submit(2, 4096, 64, true, 10001), "prefetched read rejected");
+    check(reads.step(10100).size() == 1 && reads.stats(0).senses == 2 &&
+              reads.stats(0).prefetch_hits == 1,
+          "next layer did not reuse the prefetched page");
+}
 } // namespace
 
 int main() {
@@ -435,6 +454,7 @@ int main() {
     shared_sram_adapter_contract(HBFBackend::FlashLab);
     shared_sram_adapter_contract(HBFBackend::EventLab);
     flash_online_static_contract();
+    flash_lookahead_contract();
     flash_frontier_contract(false);
     flash_frontier_contract(true);
     for(auto kind:{HBFBackend::HBFine,HBFBackend::EventLab,HBFBackend::FlashLab}) {

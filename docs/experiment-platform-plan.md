@@ -145,6 +145,12 @@ FlashLab 以页为单位准入、合并 miss 并发出 NAND 命令，限制每 c
 
 Ready-plane 作为同一 controller 的可选调度。KV cache 作为独立开关，eligibility 由显式对象角色指定。首轮比较 `FIFO / Ready-plane × cache off / on`，固定 topology、输入和时钟。在跨 request 或并发 launch 需要 history context 前，沿用有序 launch 的生命周期。原实现的 `epoch/scope` 约束是单调且只能在请求排空时切换，等有明确并发用例再扩接口。保留历史 HBFWeave 实验配置用于复现，冷启动 Sparse MLA 回放只用于验收调度与同页合并。跨 step cache 替换需要能产生复用和 eviction 的独立用例。
 
+[HBFWeave-lite 对照](../configs/experiments/hbfweave_lite/) 使用固定物理尺寸、相同 KV cache 容量和三步 decode，独立切换 FIFO / Ready-plane 以及 `lru`、`history` 和 `history_second_reference` 准入。默认保留原有历史频率加同层第二次引用策略。这里模拟栈内读路径和固定 DRAM cache 预算，写入调度、DRAM/Flash die 替换与 GC 不在该静态读配置中。 [HBFWeave](https://arxiv.org/abs/2611.39751)
+
+[SparseHBF-lite striping 对照](../configs/experiments/sparsehbf_lite/) 通过 `index_key_history.request_alignment_bytes` 为每个 request 分配独立的整 stripe 地址区间。两组实验都对齐到 96 页，使用相同的 HBFine 容量、队列、单 plane sense 和逻辑访问。对照组在 stack 和 die 间逐页轮转，striping 组把同一 stripe 内的相邻页放到同一个 die 的不同 planes。配置只把历史 Indexer Key 放在 HBF，以隔离该地址策略。附加对齐空间计入两组的分配量，live Indexer Key 追加仍保留在 HBM。 [SparseHBF](https://arxiv.org/abs/2612.15728)
+
+[SparseHBF-lite layer lookahead](../configs/experiments/sparsehbf_lite/layer_lookahead.yaml) 与 [关闭预取的对照](../configs/experiments/hbfweave_lite/ready_history.yaml) 共用模型、选择输入、布局、Ready-plane 和 cache 容量。开启 `layer_lookahead_prefetch` 后，控制器根据当前层已经到达 HBF 的需求页和目标层上一 step 的需求页，尝试预取相邻层历史 Main KV。预取与 demand 共用 channel、plane、MSHR 和 KV cache，只有空闲 plane 的预估 sense 能落在已发 demand 的 sense 时间窗口内才发出。未来 demand、ECC 和内部传输仍可能竞争。结果分别记录 `prefetch_senses`、`prefetch_hits` 和 `prefetch_merges`。当前只读变体使用单层 lookahead 和受限 staging，尚未包含 prefill-guided selective write、NAND program/writeback 与 GC。 [SparseHBF](https://arxiv.org/abs/2612.15728)
+
 ## 实施顺序与验收
 
 | 阶段 | 工作与验收 |
@@ -162,7 +168,7 @@ Ready-plane 作为同一 controller 的可选调度。KV cache 作为独立开�
 
 ## 可运行案例与结果
 
-从仓库根目录运行以下命令。DSA 合成输入和 GLM trace 绑定需要安装 `frontend[glm-trace]`。
+从仓库根目录运行以下命令。参数化 DSA、Kimi 和 GLM trace 案例需要安装 `frontend[glm-trace]`。
 
 ```sh
 PYTHONPATH=frontend/src python3 frontend/tools/run_experiment.py \

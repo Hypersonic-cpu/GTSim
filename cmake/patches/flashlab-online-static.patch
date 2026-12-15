@@ -102,7 +102,7 @@ new file mode 100644
 index 0000000..58bcb34
 --- /dev/null
 +++ b/src/host/static_read_controller.hpp
-@@ -0,0 +1,432 @@
+@@ -0,0 +1,508 @@
 +#pragma once
 +
 +#include "physical/simulation_session.hpp"
@@ -112,6 +112,7 @@ index 0000000..58bcb34
 +#include <deque>
 +#include <functional>
 +#include <limits>
++#include <map>
 +#include <queue>
 +#include <set>
 +#include <stdexcept>
@@ -127,22 +128,27 @@ index 0000000..58bcb34
 +// outstanding misses, cache residency and the decoded-payload egress port.
 +class StaticReadController {
 +public:
++    enum class CacheAdmission { Lru, History, HistorySecondReference };
++
 +    struct Config {
 +        unsigned stacks = 6, dies = 15, planes_per_die = 32, channels = 16;
 +        unsigned channel_pending = 32, mshrs_per_stack = 1024, associativity = 16;
 +        std::uint64_t queue_bytes = 256 * 1024, total_cache_bytes = 2ULL << 30,
 +                      kv_cache_bytes = 0;
 +        double command_interval_ns = 125, kv_latency_ns = 50,
-+               kv_bandwidth_GBps = 640, transfer_bandwidth_GBps = 512;
++               kv_bandwidth_GBps = 640, transfer_bandwidth_GBps = 512,
++               sense_latency_ns = 4000;
 +        bool ready_plane = false;
 +        bool channel_by_physical_plane = false;
++        CacheAdmission cache_admission = CacheAdmission::HistorySecondReference;
 +    };
 +
 +    struct StackStats {
 +        std::uint64_t cache_hits{}, cache_misses{}, merged{}, senses{},
 +                      admissions{}, bypasses{}, evictions{}, rereferences{},
 +                      rereference_epochs{}, noncacheable{}, queue_rejected{},
-+                      channel_high_water{}, mshr_high_water{};
++                      channel_high_water{}, mshr_high_water{},
++                      prefetch_senses{}, prefetch_hits{}, prefetch_merges{};
 +        double wait_ns{}, array_ns{}, media_tail_ns{}, transfer_ns{};
 +    };
 +
@@ -170,6 +176,12 @@ index 0000000..58bcb34
 +            throw std::invalid_argument("HBF read context must be monotone");
 +        if ((epoch != epoch_ || scope != scope_) && !parents_.empty())
 +            throw std::invalid_argument("HBF read context changed with reads outstanding");
++        if (epoch != epoch_ || scope != scope_) {
++            for (auto& s : stacks_) {
++                s.lookahead.clear();
++                s.demand_until = 0;
++            }
++        }
 +        epoch_ = epoch;
 +        scope_ = scope;
 +    }
@@ -235,11 +247,13 @@ index 0000000..58bcb34
 +                if (cacheable) ++stats.cache_misses;
 +                else ++stats.noncacheable;
 +                ++stats.merged;
++                if (it->second.prefetched) ++stats.prefetch_merges;
 +                it->second.consumers.push_back(c);
 +                continue;
 +            }
 +            if (auto* line = cacheable ? find(stack, f.page) : nullptr) {
 +                ++stats.cache_hits;
++                if (line->prefetched) ++stats.prefetch_hits;
 +                line->lru = ++lru_seq_;
 +                const auto cache_done = cache_transfer(stack, at_ns, f.bytes);
 +                events_.push({cache_done, Kind::TransferReady, f.stack, c.id, c.bytes});
@@ -271,6 +285,18 @@ index 0000000..58bcb34
 +    }
 +
 +    std::size_t pending() const { return parents_.size(); }
++    std::size_t pending_prefetches() const { return pending_prefetches_; }
++
++    void suggest_prefetch(std::uint64_t address) {
++        if (!sets_) return;
++        const auto page = address / page_bytes;
++        const auto loc = media_.hbf_static_location(page * page_bytes);
++        auto& s = stacks_.at(loc.stack);
++        if (s.lookahead.size() == config_.mshrs_per_stack ||
++            s.pending.contains(page) || find(s, page)) return;
++        s.lookahead.emplace(page, loc.channel * config_.planes_per_die + loc.plane);
++    }
++
 +    unsigned stack_count() const { return stacks_.size(); }
 +    const StackStats& stats(unsigned stack) const { return stacks_.at(stack).stats; }
 +    const std::vector<double>& plane_busy_ns() const { return plane_busy_ns_; }
@@ -282,12 +308,14 @@ index 0000000..58bcb34
 +    struct Line {
 +        std::uint64_t page = invalid_page, lru{};
 +        double valid_at{};
++        bool prefetched{};
 +    };
 +    struct Consumer { std::uint64_t id, bytes; };
 +    struct Pending {
 +        std::uint64_t sequence, scope;
 +        double arrival;
 +        bool cacheable;
++        bool prefetched{};
 +        unsigned channel;
 +        std::vector<Consumer> consumers;
 +    };
@@ -300,7 +328,8 @@ index 0000000..58bcb34
 +    struct Stack {
 +        StackStats stats;
 +        std::uint64_t queue_bytes{};
-+        double cache_bus{}, egress{};
++        double cache_bus{}, egress{}, demand_until{};
++        std::map<std::uint64_t, unsigned> lookahead;
 +        std::unordered_map<std::uint64_t, History> history;
 +        std::unordered_map<std::uint64_t, std::uint64_t> evicted;
 +        std::unordered_map<std::uint64_t, Pending> pending;
@@ -327,10 +356,13 @@ index 0000000..58bcb34
 +            !c.associativity || c.kv_cache_bytes > c.total_cache_bytes ||
 +            c.kv_cache_bytes % (page_bytes*c.associativity) ||
 +            !(c.command_interval_ns > 0) || !(c.kv_latency_ns >= 0) ||
-+            !(c.kv_bandwidth_GBps > 0) || !(c.transfer_bandwidth_GBps > 0))
++            !(c.kv_bandwidth_GBps > 0) || !(c.transfer_bandwidth_GBps > 0) ||
++            !(c.sense_latency_ns > 0))
 +            throw std::invalid_argument("invalid online HBF read controller config");
 +        return c.kv_cache_bytes / (page_bytes*c.associativity);
 +    }
++
++    std::size_t pending_prefetches_{};
 +
 +    unsigned planes_per_stack() const { return config_.dies * config_.planes_per_die; }
 +
@@ -384,6 +416,7 @@ index 0000000..58bcb34
 +
 +    void finalize(Stack& s, const Event& e) {
 +        auto pending = s.pending.extract(e.key);
++        if (pending.mapped().prefetched) --pending_prefetches_;
 +        for (const auto& c : pending.mapped().consumers) respond(s, e.stack, c, e.time);
 +    }
 +
@@ -416,12 +449,17 @@ index 0000000..58bcb34
 +                    victim = line;
 +                    break;
 +                }
-+                if (line->valid_at <= e.time && (!victim || line->lru < victim->lru))
++                if ((!p.prefetched || line->prefetched) && line->valid_at <= e.time &&
++                    (!victim || line->lru < victim->lru))
 +                    victim = line;
 +            }
-+            const auto& history = s.history.at(e.key);
-+            const bool second_ref = history.scope == p.scope && history.refs >= 2;
-+            if (victim && (victim->page == invalid_page || second_ref ||
++            const auto history = s.history.find(e.key);
++            const bool second_ref =
++                config_.cache_admission == CacheAdmission::HistorySecondReference &&
++                history != s.history.end() && history->second.scope == p.scope &&
++                history->second.refs >= 2;
++            const bool lru = config_.cache_admission == CacheAdmission::Lru;
++            if (victim && (victim->page == invalid_page || p.prefetched || lru || second_ref ||
 +                           frequency(s, e.key) > frequency(s, victim->page))) {
 +                if (victim->page != invalid_page) {
 +                    s.evicted[victim->page] = epoch_;
@@ -429,7 +467,7 @@ index 0000000..58bcb34
 +                }
 +                ++s.stats.admissions;
 +                const auto valid = cache_transfer(s, e.time, page_bytes);
-+                *victim = {e.key, ++lru_seq_, valid};
++                *victim = {e.key, ++lru_seq_, valid, p.prefetched};
 +                events_.push({valid, Kind::Filled, e.stack, e.key, 0});
 +                return;
 +            }
@@ -477,13 +515,21 @@ index 0000000..58bcb34
 +    void dispatch(unsigned stack_id, unsigned plane_id, double at) {
 +        auto& s = stacks_[stack_id];
 +        auto& plane = s.planes[plane_id];
-+        auto& ch = s.channels[channel_id(plane_id)];
 +        const auto page = plane.pages.front();
 +        plane.pages.pop_front();
 +        if (plane.pages.empty()) s.active.erase(plane_id);
++        issue_page(stack_id, plane_id, page, at);
++    }
++
++    void issue_page(unsigned stack_id, unsigned plane_id, std::uint64_t page, double at) {
++        auto& s = stacks_[stack_id];
++        auto& plane = s.planes[plane_id];
++        auto& ch = s.channels[channel_id(plane_id)];
 +        const auto& p = s.pending.at(page);
 +        const auto sense = media_.stream_static_sense(page, at);
 +        plane.ready = sense.array_finish_ns;
++        if (p.prefetched) ++s.stats.prefetch_senses;
++        else s.demand_until = std::max(s.demand_until, plane.ready);
 +        ch.command_ready = at + config_.command_interval_ns;
 +        auto& stats = s.stats;
 +        ++stats.senses;
@@ -494,6 +540,35 @@ index 0000000..58bcb34
 +        plane_busy_ns_[stack_id*planes_per_stack()+plane_id] +=
 +            sense.array_finish_ns - sense.array_start_ns;
 +        events_.push({sense.data_ready_ns, Kind::Decoded, stack_id, page, 0});
++    }
++
++    void issue_lookahead(unsigned stack_id, double at) {
++        auto& s = stacks_[stack_id];
++        if (at + config_.sense_latency_ns > s.demand_until) return;
++        for (auto i = s.lookahead.begin(); i != s.lookahead.end() &&
++             s.pending.size() < config_.mshrs_per_stack;) {
++            const auto [page, plane_id] = *i;
++            if (s.pending.contains(page) || find(s, page)) {
++                i = s.lookahead.erase(i);
++                continue;
++            }
++            auto& plane = s.planes[plane_id];
++            const auto channel = channel_id(plane_id);
++            auto& ch = s.channels[channel];
++            if (!plane.pages.empty() || plane.ready > at || ch.command_ready > at ||
++                ch.outstanding >= config_.channel_pending) {
++                ++i;
++                continue;
++            }
++            i = s.lookahead.erase(i);
++            s.pending.emplace(page, Pending{
++                .sequence = sequence_++, .scope = scope_, .arrival = at,
++                .cacheable = true, .prefetched = true, .channel = channel, .consumers = {},
++            });
++            ++ch.outstanding;
++            ++pending_prefetches_;
++            issue_page(stack_id, plane_id, page, at);
++        }
 +    }
 +
 +    void advance(double target, bool inclusive) {
@@ -514,6 +589,7 @@ index 0000000..58bcb34
 +                    dispatch(stack, choice.plane, next);
 +                    choice = next_plane(stacks_[stack], next);
 +                }
++                issue_lookahead(stack, next);
 +                wake_ = std::min(wake_, choice.at);
 +            }
 +            next = std::min(wake_, events_.empty() ? never : events_.top().time);

@@ -5,11 +5,20 @@
 #include <array>
 #include <map>
 #include <queue>
+#include <set>
 #include <deque>
 #include <unordered_map>
 namespace GTSim {
 namespace {
 namespace f = hbfsim::physical;
+using CacheAdmission = hbfsim::host::StaticReadController::CacheAdmission;
+
+CacheAdmission cache_admission(const std::string& policy) {
+    if (policy == "lru") return CacheAdmission::Lru;
+    if (policy == "history") return CacheAdmission::History;
+    return CacheAdmission::HistorySecondReference;
+}
+
 class FlashLab final : public MemoryBackend {
     MemoryClock clock_;
     std::uint64_t base_, sequence_{}, static_bytes_{}, preload_end_{},
@@ -19,13 +28,19 @@ class FlashLab final : public MemoryBackend {
     int capacity_;
     FlashLabOnlineReadConfig online_config_;
     std::uint64_t epoch_{}, scope_{};
+    std::optional<HBFReadLookahead> lookahead_;
     enum Role { Unclassified, MainKV, IndexKey, Weight, RoleCount };
     struct StaticRegion {
-        std::uint64_t end;
+        std::uint64_t begin, end;
         Role role;
         bool cacheable;
     };
     std::map<std::uint64_t, StaticRegion> static_regions_;
+    struct RecentPages {
+        std::uint64_t epoch{};
+        std::set<std::uint64_t> addresses;
+    };
+    std::map<std::uint64_t, RecentPages> recent_demand_;
     std::array<std::uint64_t, RoleCount> role_senses_{};
 
     const StaticRegion* static_region(std::uint64_t address) const {
@@ -95,6 +110,39 @@ public:
         raw_bytes_ = static_bytes_ * d.blocks_per_plane;
         native_config_ = std::move(cfg);
     }
+
+private:
+    void observe_main_kv_demand(const MemRequest& r,
+                                const StaticRegion& region) {
+        auto& recent = recent_demand_[region.begin];
+        if (recent.epoch != epoch_) recent = RecentPages{epoch_, {}};
+        const auto page_bytes = native_config_.hbf.device.page_size_bytes;
+        const auto max_pages =
+            static_cast<std::size_t>(online_config_.mshrs_per_stack) *
+            native_config_.hbf.device.stacks;
+        const auto start = r.global_addr - base_;
+        const auto end = start + std::min<std::uint64_t>(
+                                     r.size_bytes, region.end - r.global_addr);
+        for (auto addr = start; addr < end;
+             addr += page_bytes - addr % page_bytes) {
+            if (recent.addresses.size() < max_pages)
+                recent.addresses.insert(addr - addr % page_bytes);
+            if (lookahead_ && region.begin == lookahead_->source)
+                online_->suggest_prefetch(lookahead_->target - base_ +
+                                          (addr - (region.begin - base_)));
+        }
+    }
+
+    void suggest_previous_step() {
+        if (!lookahead_ || !epoch_) return;
+        const auto previous = recent_demand_.find(lookahead_->target);
+        if (previous == recent_demand_.end() ||
+            previous->second.epoch != epoch_ - 1)
+            return;
+        for (auto address : previous->second.addresses)
+            online_->suggest_prefetch(address);
+    }
+
     void initialize() {
         if (session_) return;
         native_config_.static_hbf_blocks_per_plane =
@@ -124,17 +172,23 @@ public:
                         online_config_.fast_memory_bandwidth_GBps_per_stack,
                     .transfer_bandwidth_GBps =
                         online_config_.transfer_bandwidth_GBps_per_stack,
+                    .sense_latency_ns = d.t_read_page_ns,
                     .ready_plane = online_config_.scheduler == "ready_plane",
                     .channel_by_physical_plane =
                         online_config_.channel_by_physical_plane,
+                    .cache_admission =
+                        cache_admission(online_config_.cache_admission),
                 });
             online_->context(epoch_, scope_);
+            suggest_previous_step();
             online_->observe_senses([this](std::uint64_t local_address) {
                 const auto* region = static_region(base_ + local_address);
                 ++role_senses_[region ? region->role : Unclassified];
             });
         }
     }
+
+public:
     bool try_submit(const MemRequest& r, int now) override {
         if (r.size_bytes <= 0 || r.global_addr < base_ ||
             r.operation != MemoryOperation::Read ||
@@ -156,6 +210,9 @@ public:
                 return false;
             }
             online_requests_.emplace(r.request_id, r);
+            if (online_config_.layer_lookahead_prefetch && region &&
+                region->role == MainKV)
+                observe_main_kv_demand(r, *region);
         } else {
             staged_.push_back({r, at});
         }
@@ -163,7 +220,7 @@ public:
         return true;
     }
     std::vector<MemResponse> step(int now) override {
-        if (online_ && online_->pending()) {
+        if (online_ && (online_->pending() || online_->pending_prefetches())) {
             const auto at = clock_.first_edge_at_or_after(now) / 1000.0;
             for (const auto& response : online_->step(at)) {
                 auto request = online_requests_.extract(response.id);
@@ -226,13 +283,31 @@ public:
     std::size_t pending_requests() const override {
         return pending_.size() + staged_.size() + online_requests_.size();
     }
+    std::size_t pending_background_requests() const override {
+        return online_ ? online_->pending_prefetches() : 0;
+    }
     bool supports_sram_paths() const override {
         return !online_config_.enabled;
     }
-    void read_context(std::uint64_t epoch, std::uint64_t scope) override {
+    void read_context(std::uint64_t epoch, std::uint64_t scope,
+                      std::optional<HBFReadLookahead> lookahead) override {
+        lookahead_ =
+            online_config_.layer_lookahead_prefetch ? lookahead : std::nullopt;
+        if (lookahead_) {
+            for (auto address : {lookahead_->source, lookahead_->target}) {
+                const auto* region = static_region(address);
+                if (!region || !region->cacheable || region->begin != address ||
+                    region->end - address < lookahead_->bytes)
+                    throw std::invalid_argument(
+                        "invalid FlashLab KV lookahead region");
+            }
+        }
         epoch_ = epoch;
         scope_ = scope;
-        if (online_) online_->context(epoch, scope);
+        if (online_) {
+            online_->context(epoch, scope);
+            suggest_previous_step();
+        }
     }
     MemoryLocation locate(std::uint64_t address) const override {
         if (address < base_ || address - base_ >= raw_bytes_)
@@ -258,7 +333,8 @@ public:
                   "kv_admissions", "kv_bypasses", "kv_evictions",
                   "kv_rereferences", "uncacheable_requests", "queue_rejections",
                   "sense_wait_ps", "array_busy_ps", "media_tail_ps",
-                  "shared_transfer_ps"})
+                  "shared_transfer_ps", "prefetch_senses", "prefetch_hits",
+                  "prefetch_merges"})
                 d.cumulative.emplace(name, 0);
             for (const auto* name :
                  {"channel_pending_high_water", "mshr_high_water"})
@@ -282,6 +358,9 @@ public:
                 d.cumulative["sensed_bytes"] += s.senses * dev.page_size_bytes;
                 d.cumulative["sense_commands"] += s.senses;
                 d.cumulative["kv_cache_hits"] += s.cache_hits;
+                d.cumulative["prefetch_senses"] += s.prefetch_senses;
+                d.cumulative["prefetch_hits"] += s.prefetch_hits;
+                d.cumulative["prefetch_merges"] += s.prefetch_merges;
                 d.cumulative["kv_cache_misses"] += s.cache_misses;
                 d.cumulative["merged_page_requests"] += s.merged;
                 d.cumulative["kv_admissions"] += s.admissions;
@@ -358,6 +437,7 @@ public:
         static_regions_.emplace(
             tensor.global_base_address,
             StaticRegion{
+                tensor.global_base_address,
                 tensor.global_base_address + bytes,
                 role,
                 main_kv && online_config_.kv_cache_bytes_per_stack != 0,

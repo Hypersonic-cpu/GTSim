@@ -32,6 +32,10 @@ struct MemoryLocation {
     int stack{}, die{}, plane{};
 };
 
+struct HBFReadLookahead {
+    std::uint64_t source, target, bytes;
+};
+
 struct MemRequest {
     std::uint64_t request_id;
     std::uint64_t global_addr;
@@ -164,7 +168,8 @@ public:
                                 std::uint64_t bytes) {
         preload_region(tensor.global_base_address, bytes, tensor.read_only);
     }
-    virtual void read_context(std::uint64_t, std::uint64_t) {}
+    virtual void read_context(std::uint64_t, std::uint64_t,
+                              std::optional<HBFReadLookahead> = {}) {}
     virtual void preload_region(std::uint64_t, std::uint64_t, bool) {
         throw std::invalid_argument("backend does not support preload");
     }
