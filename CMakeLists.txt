@@ -15,25 +15,7 @@ endif()
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/hbfine/CMakeLists.txt")
   message(FATAL_ERROR "HBFine submodule is missing; initialize 3rdparty/hbfine before building")
 endif()
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
-set(hbfine_patched_source "${CMAKE_CURRENT_BINARY_DIR}/hbfine-source")
-set(hbfine_priority_patch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/hbfine-demand-priority.patch")
-set(hbfine_address_patch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/hbfine-address-group.patch")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-  "${hbfine_priority_patch}"
-  "${hbfine_address_patch}"
-  "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/hbfine/include/hbfine/address.hpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/hbfine/include/hbfine/config.hpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/hbfine/src/config.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/hbfine/src/controller.cpp")
-execute_process(COMMAND "${Python3_EXECUTABLE}"
-  "${CMAKE_CURRENT_SOURCE_DIR}/scripts/memory/prepare_native.py"
-  --source "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/hbfine"
-  --output "${hbfine_patched_source}"
-  --patch "${hbfine_priority_patch}"
-  --patch "${hbfine_address_patch}"
-  COMMAND_ERROR_IS_FATAL ANY)
-add_subdirectory("${hbfine_patched_source}" "${CMAKE_CURRENT_BINARY_DIR}/hbfine-integrated")
+add_subdirectory(3rdparty/hbfine)
 
 add_library(gtsim_core STATIC
   src/scheduler.cpp
