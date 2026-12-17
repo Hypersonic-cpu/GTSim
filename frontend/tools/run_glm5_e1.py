@@ -40,8 +40,9 @@ def write_input(path, value, *, resume):
     path.write_text(content)
 
 
-def trace_inputs(archive, out, *, batches, steps, seed, reduced_overlap, resume,
-                 window_steps=None):
+def trace_inputs(
+    archive, out, *, batches, steps, seed, reduced_overlap, resume, window_steps=None
+):
     window_steps = window_steps or steps
     with np.load(archive, allow_pickle=False) as data:
         metadata = json.loads(data["metadata"].item())
@@ -188,7 +189,9 @@ def main():
     parser.add_argument("--runner", required=True, type=Path)
     parser.add_argument("--batches", nargs="+", type=int, default=[1, 8, 32])
     parser.add_argument("--package", choices=("legacy", "4f1m"), default="legacy")
-    parser.add_argument("--cache-mib-per-stack", type=int, default=CACHE_PER_STACK >> 20)
+    parser.add_argument(
+        "--cache-mib-per-stack", type=int, default=CACHE_PER_STACK >> 20
+    )
     parser.add_argument(
         "--variants",
         nargs="+",
@@ -254,7 +257,8 @@ def main():
                     "version": 1,
                     "software": (
                         "configs/software/glm5/e1_attention.yaml"
-                        if args.attention_only else SOFTWARE
+                        if args.attention_only
+                        else SOFTWARE
                     ),
                     "hardware": {
                         "architecture": "configs/v0.1.0/h100-sxm.yaml",
@@ -284,8 +288,10 @@ def main():
                 resume=args.resume,
             )
             jobs.append((config, name, None))
-            if args.oracles and variant == "B4" and (
-                args.package == "4f1m" or batch in {1, 32}
+            if (
+                args.oracles
+                and variant == "B4"
+                and (args.package == "4f1m" or batch in {1, 32})
             ):
                 jobs.extend((config, f"{name}-{oracle}", oracle) for oracle in ORACLES)
 

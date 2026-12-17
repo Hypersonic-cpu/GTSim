@@ -54,10 +54,15 @@ def summarize_case(path, warmup):
     memory = yaml.safe_load(Path(config["hardware"]["memory"]).read_text())
     flash = memory.get("hbf", {})
     controller = flash.get("controller", {})
-    stack_count = controller["stacks"] if flash.get("flashlab_online_read", {}).get("enabled") else 0
+    stack_count = (
+        controller["stacks"]
+        if flash.get("flashlab_online_read", {}).get("enabled")
+        else 0
+    )
     planes_per_stack = (
         controller["dies_per_stack"] * controller["planes_per_die"]
-        if stack_count else 0
+        if stack_count
+        else 0
     )
     busy_by_stack = {}
     clock = 1980  # The E1 matrix fixes configs/v0.1.0/h100-sxm.yaml.

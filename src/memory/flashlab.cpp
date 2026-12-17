@@ -304,8 +304,9 @@ public:
         while (!pending_.empty() && pending_.top().ps <= clock_.ticks_at(now)) {
             auto r = pending_.top().r;
             if (statistics_interval_ps_) {
-                const auto index = static_cast<std::uint64_t>(pending_.top().ps) /
-                                   statistics_interval_ps_;
+                const auto index =
+                    static_cast<std::uint64_t>(pending_.top().ps) /
+                    statistics_interval_ps_;
                 read_bandwidth_bins_[index] += r.size_bytes;
             }
             pending_.pop();
@@ -364,8 +365,10 @@ public:
         samples.reserve(read_bandwidth_bins_.size());
         for (const auto& [index, bytes] : read_bandwidth_bins_) {
             const auto start = index * statistics_interval_ps_;
-            samples.push_back({start, start + statistics_interval_ps_,
-                               {{"demand_read", bytes}}, {}});
+            samples.push_back({start,
+                               start + statistics_interval_ps_,
+                               {{"demand_read", bytes}},
+                               {}});
         }
         return samples;
     }
