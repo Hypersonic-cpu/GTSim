@@ -1,18 +1,26 @@
 """IR-05-only structured instruction iteration and explicit event resolution."""
 
 from dataclasses import dataclass
+from functools import lru_cache
+from operator import itemgetter
 from parser import ast as A
 from .static import Resolver, iterations
 
 
-@dataclass
+@dataclass(slots=True)
 class Event:
-    pattern: str
-    step: int | None
-    cta: int
-    values: dict
     executor: int | None
     nodes: tuple[int, ...]
+
+
+@lru_cache(maxsize=128)
+def projection(fields):
+    if not fields:
+        return lambda _: ()
+    get = itemgetter(*fields)
+    if len(fields) == 1:
+        return lambda values: (get(values),)
+    return get
 
 
 class NativeExpander:
@@ -37,6 +45,7 @@ class NativeExpander:
             if "executor" not in fields
         }
         self.index = {}
+        self.index_projections = {}
         self.rule_index = {}
         for rule in region.dependency_rules:
             for source in rule.sources:
@@ -127,25 +136,28 @@ class NativeExpander:
         final_step = len(pattern.steps) - 1 if pattern.steps else None
         selected = final_step if step is None else step
         fields = tuple(sorted(bindings))
-        key = (cta, source, selected, fields, tuple(bindings[k] for k in fields))
+        key = (cta, source, selected, fields, projection(fields)(bindings))
         return self.index.get(key, ())
 
-    def register(self, event):
-        values = {**event.values, "executor": event.executor}
-        for fields in self.index_fields:
-            if all(field in values for field in fields):
-                key = (
-                    event.cta,
-                    event.pattern,
-                    event.step,
-                    fields,
-                    tuple(values[k] for k in fields),
-                )
-                self.index.setdefault(key, []).append(event)
+    def register(self, pattern, step, cta, values, executor, nodes):
+        value_fields = tuple(values)
+        projections = self.index_projections.get(value_fields)
+        if projections is None:
+            available = {*value_fields, "executor"}
+            projections = self.index_projections[value_fields] = tuple(
+                (fields, projection(fields))
+                for fields in self.index_fields
+                if available.issuperset(fields)
+            )
+        if values.get("executor") != executor or "executor" not in values:
+            values = {**values, "executor": executor}
+        event = Event(executor, nodes)
+        for fields, project in projections:
+            key = (cta, pattern, step, fields, project(values))
+            self.index.setdefault(key, []).append(event)
 
-    def dependencies(self, dependencies, values, cta, pattern):
+    def dependencies(self, dependencies, values, cta, pattern, resolver):
         issue, complete = [], []
-        resolver = self.resolver_at(values, cta, pattern)
         for dependency in dependencies:
             target = issue if dependency.phase == A.Phase.ISSUE else complete
             target.extend(self.producers(dependency, values, cta, pattern, resolver))
@@ -153,8 +165,11 @@ class NativeExpander:
 
     def pattern(self, pattern, values, cta):
         if not pattern.steps:
-            _, complete = self.dependencies(pattern.dependencies, values, cta, pattern)
-            self.register(Event(pattern.id, None, cta, values, None, tuple(complete)))
+            resolver = self.resolver_at(values, cta, pattern)
+            _, complete = self.dependencies(
+                pattern.dependencies, values, cta, pattern, resolver
+            )
+            self.register(pattern.id, None, cta, values, None, tuple(complete))
             return
         for step_id, step in enumerate(pattern.steps):
             for point in iterations(step.loops, self.scope_resolver, values):
@@ -163,9 +178,12 @@ class NativeExpander:
                     continue
                 executor = resolver.value(step.executor.expression)
                 scheduled_executor = point.get("executor", executor)
-                point = {**point, "executor": executor}
+                dependency_resolver = resolver
+                if "executor" not in point or scheduled_executor != executor:
+                    point = {**point, "executor": executor}
+                    dependency_resolver = resolver.at({"executor": executor})
                 issue, complete = self.dependencies(
-                    step.dependencies, point, cta, pattern
+                    step.dependencies, point, cta, pattern, dependency_resolver
                 )
                 for previous in step.input_steps:
                     outer = {name: point[name] for name in self.outer_variables}
@@ -230,9 +248,7 @@ class NativeExpander:
                 if self.emit_instruction_callback is not None:
                     self.emit_instruction_callback(instruction)
                 self.next_node_id += 1
-                self.register(
-                    Event(pattern.id, step_id, cta, point, executor, (identity,))
-                )
+                self.register(pattern.id, step_id, cta, point, executor, (identity,))
 
     def expand(self):
         cta_ids = {}

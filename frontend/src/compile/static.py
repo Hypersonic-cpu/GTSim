@@ -84,6 +84,65 @@ def parse_expression(text):
     return ast.parse(text, mode="eval").body
 
 
+class _UnboundValue(LookupError):
+    """The expression needs a definition or partial folding."""
+
+
+def _bound_value(resolver, key):
+    try:
+        return resolver.values[key]
+    except KeyError:
+        raise _UnboundValue(key) from None
+
+
+@lru_cache(maxsize=4096)
+def _value_evaluator(node):
+    """Build evaluators for common concrete expressions without folding ASTs."""
+    if isinstance(node, ast.Constant):
+        return lambda _: node.value
+    if isinstance(node, ast.Name):
+        return lambda resolver: _bound_value(resolver, node.id)
+
+    if isinstance(node, ast.BinOp):
+        op = _BINARY.get(type(node.op))
+        left, right = _value_evaluator(node.left), _value_evaluator(node.right)
+        if op is not None and left is not None and right is not None:
+            return lambda resolver: op(left(resolver), right(resolver))
+    if isinstance(node, ast.Subscript):
+        source, index = _value_evaluator(node.value), _value_evaluator(node.slice)
+        if source is not None and index is not None:
+            return lambda resolver: source(resolver)[index(resolver)]
+    if isinstance(node, ast.Compare) and len(node.ops) == 1:
+        compare = _COMPARE.get(type(node.ops[0]))
+        left = _value_evaluator(node.left)
+        right = _value_evaluator(node.comparators[0])
+        if compare is not None and left is not None and right is not None:
+            return lambda resolver: bool(compare(left(resolver), right(resolver)))
+    if isinstance(node, ast.IfExp):
+        test = _value_evaluator(node.test)
+        body, other = _value_evaluator(node.body), _value_evaluator(node.orelse)
+        if test is not None and body is not None and other is not None:
+            return lambda resolver: (body if test(resolver) else other)(resolver)
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and not node.keywords
+    ):
+        name = node.func.id
+        if name in _FUNCTIONS or name == "has_previous_fragment":
+            args = tuple(_value_evaluator(arg) for arg in node.args)
+            if all(arg is not None for arg in args):
+
+                def call(resolver):
+                    function = resolver.functions.get(name)
+                    if function is None:
+                        raise _UnboundValue(name)
+                    return function(*(arg(resolver) for arg in args))
+
+                return call
+    return None
+
+
 def render(node):
     if isinstance(node, ast.Constant):
         if type(node.value) is bool:
@@ -191,7 +250,14 @@ class Resolver:
         key = text[1:] if text.startswith("%") else text
         if key in self.values:
             return self.values[key]
-        node = self.expression(text)
+        expression = parse_expression(text)
+        evaluate = _value_evaluator(expression)
+        if evaluate is not None:
+            try:
+                return evaluate(self)
+            except _UnboundValue:
+                pass
+        node = self.fold(expression)
         if not isinstance(node, ast.Constant):
             raise ValueError(f"unresolved static expression: {text}")
         return node.value

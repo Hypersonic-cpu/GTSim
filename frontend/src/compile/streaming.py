@@ -27,6 +27,10 @@ PIPELINES = {
 
 
 PROTOCOL_VERSION = 1
+_BATCH_PREFIX = b'{"type":"InstructionBatch","instructions":['
+_BATCH_SUFFIX = b"]}"
+_BATCH_OVERHEAD = len(_BATCH_PREFIX) + len(_BATCH_SUFFIX)
+_encode_json = json.JSONEncoder(separators=(",", ":")).encode
 
 
 class SocketFramedTransport:
@@ -37,9 +41,12 @@ class SocketFramedTransport:
         self.max_frame = max_frame
 
     def send(self, message_type, **fields):
-        payload = json.dumps(
-            {"type": message_type, **fields}, separators=(",", ":")
-        ).encode()
+        self._send_payload(_encode_json({"type": message_type, **fields}).encode())
+
+    def send_instruction_batch(self, records):
+        self._send_payload(_BATCH_PREFIX + b",".join(records) + _BATCH_SUFFIX)
+
+    def _send_payload(self, payload):
         if not payload or len(payload) > self.max_frame:
             raise ValueError("stream message exceeds frame limit")
         self.sock.sendall(struct.pack("<I", len(payload)) + payload)
@@ -343,6 +350,22 @@ class ExecutionIRProducer:
             )
             ctas = []
             loads = []
+            collect_prefetch_loads = (
+                self.options.get("prefetch_windows", True)
+                and self.options.get("prefetch_config") is not None
+                and self.options.get("prefetch_bases") is not None
+            )
+            prefetch_tensors = (
+                {
+                    tensor.id
+                    for tensor in tensors
+                    if tensor.tier == A.MemorySpace.HBF
+                    and tensor.preloaded
+                    and tensor.read_only
+                }
+                if collect_prefetch_loads
+                else ()
+            )
             lookahead = self.options.get("lookahead_regions", {}).get(launch_id)
             access_counts = self.options.get("tensor_accesses")
             if access_counts is not None:
@@ -350,15 +373,25 @@ class ExecutionIRProducer:
             consumers = []
             store_areas = {}
             instruction_batch = []
-            instruction_batch_bytes = 0
+            instruction_batch_bytes = _BATCH_OVERHEAD
+            batch_limit = min(256 * 1024, getattr(writer, "max_frame", 256 * 1024))
+            send_batch = getattr(writer, "send_instruction_batch", None)
 
             def flush_instructions():
                 nonlocal instruction_batch_bytes
                 if not instruction_batch:
                     return
-                writer.send("InstructionBatch", instructions=list(instruction_batch))
+                if send_batch is not None:
+                    send_batch(instruction_batch)
+                else:
+                    writer.send(
+                        "InstructionBatch",
+                        instructions=[
+                            json.loads(record) for record in instruction_batch
+                        ],
+                    )
                 instruction_batch.clear()
-                instruction_batch_bytes = 0
+                instruction_batch_bytes = _BATCH_OVERHEAD
 
             # A kernel's output contract is the set of tensors it actually
             # stores.  Program-level returns may omit intermediates (e.g. H in
@@ -416,22 +449,18 @@ class ExecutionIRProducer:
                 }
                 if node.pipeline_iteration is not None:
                     instruction["pipeline_iteration"] = node.pipeline_iteration
-                instruction_bytes = len(
-                    json.dumps(instruction, separators=(",", ":")).encode()
-                )
-                # Include the complete InstructionBatch envelope and closing
-                # array/object delimiters in the bounded-size estimate.
-                projected = (
+                encoded = _encode_json(instruction).encode()
+                instruction_bytes = len(encoded)
+                if instruction_bytes + _BATCH_OVERHEAD > batch_limit:
+                    raise ValueError("one instruction exceeds batch size limit")
+                if len(instruction_batch) >= 512 or (
                     instruction_batch_bytes
                     + instruction_bytes
-                    + (1 if instruction_batch else 0)
-                    + 45
-                )
-                if len(instruction_batch) >= 512 or projected > 256 * 1024:
+                    + bool(instruction_batch)
+                    > batch_limit
+                ):
                     flush_instructions()
-                    if instruction_bytes + 45 > 256 * 1024:
-                        raise ValueError("one instruction exceeds batch size limit")
-                instruction_batch.append(instruction)
+                instruction_batch.append(encoded)
                 instruction_batch_bytes += instruction_bytes + (
                     1 if len(instruction_batch) > 1 else 0
                 )
@@ -441,7 +470,7 @@ class ExecutionIRProducer:
                 ):
                     if lookahead is not None and lookahead.accepts(node.tensor):
                         consumers.append(lookahead.consumer(node))
-                    elif self.options.get("prefetch_windows", True):
+                    elif node.tensor in prefetch_tensors:
                         loads.append(
                             (
                                 node.cta,
