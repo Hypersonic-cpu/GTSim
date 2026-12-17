@@ -4,6 +4,7 @@
 #include "sm.h"
 #include "memory.h"
 #include "noc.h"
+#include <functional>
 #include <vector>
 #include <deque>
 #include <memory>
@@ -121,8 +122,24 @@ public:
         node_id_to_sm = map;
     }
 
-    // Step function for GPU
+    void
+    bind_core_graph(const DAG& graph,
+                    const std::function<void(int, int)>& completion_observer,
+                    const std::function<void(int, int)>& tma_issue_observer);
+    void unbind_core_graph();
     void step(int current_cycle);
+
+private:
+    int core_threads_{1};
+    bool independent_sms_{};
+    bool core_graph_bound_{};
+    std::vector<SM*> kernel_sms_;
+    std::vector<std::vector<int>> tma_issued_;
+    const std::function<void(int, int)>* completion_observer_{};
+    const std::function<void(int, int)>* tma_issue_observer_{};
+
+    void step_cores(int current_cycle);
+    void step_parallel_cores(int current_cycle, int threads);
 };
 
 } // namespace GTSim

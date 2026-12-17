@@ -4,6 +4,7 @@
 #include "scheduler.h"
 #include "pipeline.h"
 #include "memory.h"
+#include <atomic>
 #include <deque>
 #include <vector>
 #include <unordered_map>
@@ -47,7 +48,7 @@ public:
     std::vector<RetryEntry> retry_queue_l2;
     std::vector<int> deferred_tmem_pair_completions;
     std::vector<Subpartition*>* node_id_to_sp;
-    std::size_t* completed_node_count;
+    std::atomic_size_t* completed_node_count;
 
     NoC* noc;
     int owning_sm_id;
@@ -126,7 +127,7 @@ public:
         node_id_to_sp = map;
     }
 
-    void set_completed_node_counter(std::size_t* counter) {
+    void set_completed_node_counter(std::atomic_size_t* counter) {
         completed_node_count = counter;
     }
 

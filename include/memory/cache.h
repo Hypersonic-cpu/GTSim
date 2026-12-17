@@ -612,6 +612,13 @@ compute_dram_subop_lines(const DAGNode& node, const TensorMetadata& tensor,
     return lines;
 }
 
+inline bool is_l2_dram_op(const DAGNode* node) {
+    return node->op_type == OpType::LD_DRAM2REG ||
+           node->op_type == OpType::ST_REG2DRAM ||
+           node->op_type == OpType::CP_DRAM2SRAM ||
+           node->op_type == OpType::CP_SRAM2DRAM;
+}
+
 class L2Cache {
 public:
     struct CacheLineState {

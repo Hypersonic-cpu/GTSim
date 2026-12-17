@@ -219,13 +219,6 @@ Scheduler::try_issue_from_warp(int warp_id, int current_cycle,
     return {nullptr, nullptr};
 }
 
-static bool is_l2_dram_op(const DAGNode* node) {
-    return node->op_type == OpType::LD_DRAM2REG ||
-           node->op_type == OpType::ST_REG2DRAM ||
-           node->op_type == OpType::CP_DRAM2SRAM ||
-           node->op_type == OpType::CP_SRAM2DRAM;
-}
-
 static bool is_sram_read_op(const DAGNode* node) {
     return node->op_type == OpType::LD_SRAM2REG ||
            node->op_type == OpType::LD_SRAM2REG_DSM ||

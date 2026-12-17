@@ -6,13 +6,6 @@
 
 namespace GTSim {
 
-static bool is_l2_dram_op(const DAGNode* node) {
-    return node->op_type == OpType::LD_DRAM2REG ||
-           node->op_type == OpType::ST_REG2DRAM ||
-           node->op_type == OpType::CP_DRAM2SRAM ||
-           node->op_type == OpType::CP_SRAM2DRAM;
-}
-
 static bool is_memory_op(const DAGNode* node) {
     return node->op_type == OpType::LD_SRAM2REG ||
            node->op_type == OpType::LD_SRAM2REG_DSM ||
@@ -77,7 +70,7 @@ void Subpartition::complete_node(DAGNode* node, int current_cycle) {
     node->finished = true;
     node->end = current_cycle;
     if (completed_node_count) {
-        ++(*completed_node_count);
+        completed_node_count->fetch_add(1, std::memory_order_relaxed);
     }
     if (sp_scheduler->tmem_unit) {
         sp_scheduler->tmem_unit->on_complete(node);

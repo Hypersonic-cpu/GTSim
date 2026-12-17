@@ -386,7 +386,8 @@ bool Simulator::run(int max_cycles, bool verbose, bool drain_foreground) {
             *output_stream << "Progress: cycle " << cycle << "\n";
         }
 
-        if (completed_node_count == dag->nodes.size()) {
+        if (completed_node_count.load(std::memory_order_relaxed) ==
+            dag->nodes.size()) {
             // Kernel timing remains the last DAG completion cycle. Drain issued
             // traffic separately, including dirty eviction writebacks, without
             // adding an implicit L2 flush or changing reference kernel cycles.

@@ -5,7 +5,8 @@ namespace GTSim {
 
 void KernelExecutionSession::verify_retired(const Simulator& simulator) {
     if (!simulator.dag ||
-        simulator.completed_node_count != simulator.dag->nodes.size() ||
+        simulator.completed_node_count.load(std::memory_order_relaxed) !=
+            simulator.dag->nodes.size() ||
         !simulator.simulated_gpu->memory_system->foreground_idle())
         throw std::logic_error(
             "kernel retirement requires output and memory completion");
@@ -106,6 +107,8 @@ void KernelExecutionSession::attach(Simulator& simulator, DAG& dag) {
     }
     gpu->set_node_to_sp_map(&simulator.node_id_to_sp);
     gpu->set_node_to_sm_map(&simulator.node_id_to_sm);
+    gpu->bind_core_graph(dag, simulator.node_completion_observer,
+                         simulator.tma_issue_observer);
 }
 
 void KernelExecutionSession::detach(Simulator& simulator) {
@@ -139,6 +142,7 @@ void KernelExecutionSession::detach(Simulator& simulator) {
     simulator.node_id_to_sm.clear();
     gpu->set_node_to_sp_map(nullptr);
     gpu->set_node_to_sm_map(nullptr);
+    gpu->unbind_core_graph();
     simulator.completed_node_count = 0;
     simulator.dag = nullptr;
 }

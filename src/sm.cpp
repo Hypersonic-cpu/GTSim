@@ -124,7 +124,8 @@ void SM::set_noc(NoC* noc_ptr) {
 }
 
 void SM::step(int current_cycle, L2Cache* l2,
-              std::vector<int>* unhandled_sram_completions) {
+              std::vector<int>* unhandled_sram_completions,
+              std::optional<std::vector<int>> tma_issued) {
     // Step 1: Step SRAM and handle completions
     auto completed = sram->step(current_cycle);
     for (int node_id : completed) {
@@ -164,9 +165,9 @@ void SM::step(int current_cycle, L2Cache* l2,
     }
 
     // Step 3: Step TMA unit (enqueues L2 transactions)
-    auto tma_issued = tma->step(current_cycle, l2);
-    if (!tma_issued.empty()) {
-        for (int node_id : tma_issued) {
+    if (!tma_issued) tma_issued = tma->step(current_cycle, l2);
+    if (!tma_issued->empty()) {
+        for (int node_id : *tma_issued) {
             if (node_id_to_sp && node_id >= 0 &&
                 node_id < static_cast<int>(node_id_to_sp->size())) {
                 if (auto* sp = (*node_id_to_sp)[node_id]) {

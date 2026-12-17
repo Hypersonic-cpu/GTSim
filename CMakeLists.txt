@@ -36,6 +36,14 @@ target_include_directories(gtsim_core PUBLIC
 
 target_link_libraries(gtsim_core PUBLIC HBFine::hbfine)
 
+option(GTSIM_ENABLE_OPENMP "Enable optional parallel SM simulation" ON)
+if(GTSIM_ENABLE_OPENMP)
+  find_package(OpenMP QUIET COMPONENTS CXX)
+  if(OpenMP_CXX_FOUND)
+    target_link_libraries(gtsim_core PRIVATE OpenMP::OpenMP_CXX)
+  endif()
+endif()
+
 include(cmake/HBFBackends.cmake)
 
 option(GTSIM_ENABLE_RAMULATOR2 "Include the runtime-selectable Ramulator2 HBM3 backend" ON)
@@ -158,6 +166,12 @@ if(BUILD_TESTING)
     add_test(NAME v0_1_0_regression
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_reference.py
               --build-dir ${CMAKE_CURRENT_BINARY_DIR} --verify)
+    if(GTSIM_ENABLE_OPENMP AND OpenMP_CXX_FOUND)
+      add_test(NAME parallel_core_reference
+        COMMAND ${CMAKE_COMMAND} -E env GTSIM_CORE_THREADS=4
+                ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_reference.py
+                --build-dir ${CMAKE_CURRENT_BINARY_DIR} --verify)
+    endif()
     if(GTSIM_BUILD_IR_FRAMEWORK)
       add_test(NAME streaming_lifecycle
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/streaming_lifecycle.py

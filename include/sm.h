@@ -5,6 +5,7 @@
 #include "memory.h"
 #include "tma.h"
 #include "tmem.h"
+#include <optional>
 #include <algorithm>
 #include <vector>
 #include <set>
@@ -142,7 +143,8 @@ public:
     // If unhandled_sram_completions is non-null, SRAM completions for nodes
     // not owned by this SM's subpartitions are appended there (for NoC routing).
     void step(int current_cycle, L2Cache* l2,
-              std::vector<int>* unhandled_sram_completions = nullptr);
+              std::vector<int>* unhandled_sram_completions = nullptr,
+              std::optional<std::vector<int>> tma_issued = std::nullopt);
 
     void on_node_complete(int node_id);
 

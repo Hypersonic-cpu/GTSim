@@ -1,5 +1,10 @@
 #include "gpu.h"
 #include "runtime/host_profile.h"
+#include <algorithm>
+#include <charconv>
+#include <cstdlib>
+#include <exception>
+#include <string_view>
 
 namespace GTSim {
 
@@ -45,6 +50,103 @@ static bool enqueue_forward_to_destination_sram(
         pending_remote_reads.insert({req.node_id, entry});
     }
     return true;
+}
+
+static int requested_core_threads() {
+    const char* value = std::getenv("GTSIM_CORE_THREADS");
+    if (!value) return 1;
+    const std::string_view setting(value);
+    int threads = 0;
+    const auto end = setting.data() + setting.size();
+    const auto parsed = std::from_chars(setting.data(), end, threads);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || threads < 1)
+        throw std::invalid_argument(
+            "GTSIM_CORE_THREADS must be a positive integer");
+#ifndef _OPENMP
+    if (threads > 1)
+        throw std::invalid_argument(
+            "parallel SM simulation requires an OpenMP build");
+#endif
+    return threads;
+}
+
+static bool can_step_sms_independently(const DAG& graph) {
+    for (const auto* node : graph.nodes) {
+        // Legacy DRAM operations enqueue on L2 from the subpartition.
+        // TCGEN05 MMA can access shared TMEM rendezvous state.
+        if (is_l2_dram_op(node) || node->op_type == OpType::TCGEN05_MMA ||
+            node->sm_id < 0)
+            return false;
+        const auto on_same_sm = [node](const auto* child) {
+            return child->sm_id == node->sm_id;
+        };
+        if (!std::ranges::all_of(node->children, on_same_sm) ||
+            !std::ranges::all_of(node->issue_children, on_same_sm))
+            return false;
+    }
+    return true;
+}
+
+void GPU::bind_core_graph(
+    const DAG& graph, const std::function<void(int, int)>& completion_observer,
+    const std::function<void(int, int)>& tma_issue_observer) {
+    core_threads_ = requested_core_threads();
+    core_graph_bound_ = true;
+    kernel_sms_.clear();
+    for (auto* sm : sms)
+        if (!sm->all_tb_ids.empty()) kernel_sms_.push_back(sm);
+    independent_sms_ = core_threads_ > 1 && kernel_sms_.size() >= 8 && !noc &&
+                       can_step_sms_independently(graph);
+    tma_issued_.resize(independent_sms_ ? kernel_sms_.size() : 0);
+    completion_observer_ = &completion_observer;
+    tma_issue_observer_ = &tma_issue_observer;
+}
+
+void GPU::unbind_core_graph() {
+    core_graph_bound_ = false;
+    independent_sms_ = false;
+    kernel_sms_.clear();
+    tma_issued_.clear();
+    completion_observer_ = nullptr;
+    tma_issue_observer_ = nullptr;
+}
+
+void GPU::step_cores(int current_cycle) {
+    const auto& cores = core_graph_bound_ ? kernel_sms_ : sms;
+    if (independent_sms_ && !*completion_observer_ && !*tma_issue_observer_) {
+        const int threads =
+            std::min(core_threads_, static_cast<int>(cores.size() / 4));
+        step_parallel_cores(current_cycle, threads);
+        return;
+    }
+    for (auto* sm : cores) sm->step(current_cycle, l2);
+}
+
+void GPU::step_parallel_cores(int current_cycle, int threads) {
+    // All shared L2 admissions stay ordered by SM. Newly enqueued TMA work
+    // from the local step cannot request L2 until the next tick.
+    const auto count = static_cast<int>(kernel_sms_.size());
+    for (int i = 0; i < count; ++i)
+        tma_issued_[i] = kernel_sms_[i]->tma->step(current_cycle, l2);
+
+#ifdef _OPENMP
+    std::exception_ptr failure;
+#pragma omp parallel for num_threads(threads) schedule(static)
+    for (int i = 0; i < count; ++i) {
+        try {
+            kernel_sms_[i]->step(current_cycle, l2, nullptr,
+                                 std::move(tma_issued_[i]));
+        } catch (...) {
+#pragma omp critical(gtsim_core_exception)
+            {
+                if (!failure) failure = std::current_exception();
+            }
+        }
+    }
+    if (failure) std::rethrow_exception(failure);
+#else
+    (void)threads;
+#endif
 }
 
 void GPU::step(int current_cycle) {
@@ -159,10 +261,7 @@ void GPU::step(int current_cycle) {
             }
         }
     } else {
-        // No NoC: original path
-        for (auto* sm_inst : sms) {
-            sm_inst->step(current_cycle, l2);
-        }
+        step_cores(current_cycle);
     }
 }
 
