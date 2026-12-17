@@ -241,6 +241,11 @@ class ExecutionIRProducer:
                 if self.options.get("prioritize_hbf_demand")
                 else {}
             ),
+            **{
+                key: self.options[key]
+                for key in ("ideal_read_role", "ideal_launch_suffix")
+                if self.options.get(key)
+            },
             **(
                 {"measure_operations": self.options["measure_operations"]}
                 if self.options.get("measure_operations")

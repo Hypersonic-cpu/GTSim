@@ -67,8 +67,8 @@ def decode_inputs(
         np.array(list(indices.values()), dtype=np.int32),
         np.zeros(shape, dtype=np.int32),
         np.full(shape, position + 1, dtype=np.int32),
-        np.full(shape, radix_scans, dtype=np.int32),
-        np.full(shape, refinement, dtype=np.int32),
+        np.broadcast_to(np.asarray(radix_scans, dtype=np.int32), shape),
+        np.broadcast_to(np.asarray(refinement, dtype=np.int32), shape),
     )
     return trace, {
         layer: np.array(rows, dtype=np.int32) for layer, rows in routes.items()

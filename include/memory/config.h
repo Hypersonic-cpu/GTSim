@@ -211,9 +211,9 @@ inline void validate_memory_system_config(const MemorySystemConfig& config,
             "invalid FlashLab online static read configuration");
     }
     if (config.hbf.controller.planes_per_address_group != 0 &&
-        config.hbf.backend != HBFBackend::HBFine) {
+        config.hbf.backend != HBFBackend::HBFine && !online.enabled) {
         throw std::invalid_argument(
-            "HBF address stripe override requires HBFine");
+            "HBF address stripe override requires HBFine or online FlashLab");
     }
     if (config.hbf.backend != HBFBackend::Naive) {
         const auto& c = config.hbf.controller;

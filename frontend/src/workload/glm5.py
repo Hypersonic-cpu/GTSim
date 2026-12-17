@@ -427,7 +427,8 @@ def assemble_decode(
         position = history + step
         trace, routes = decode_inputs(
             model, layer_plan, position, context, requests, step, selections,
-            radix_scans, refinement,
+            radix_scans[step] if isinstance(radix_scans, list) else radix_scans,
+            refinement[step] if isinstance(refinement, list) else refinement,
         )
         output = append_invocation(
             program,

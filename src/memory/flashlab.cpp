@@ -27,6 +27,9 @@ class FlashLab final : public MemoryBackend {
     double origin_{};
     int capacity_;
     FlashLabOnlineReadConfig online_config_;
+    const int address_group_planes_;
+    const std::uint64_t statistics_interval_ps_;
+    std::map<std::uint64_t, std::uint64_t> read_bandwidth_bins_;
     std::uint64_t epoch_{}, scope_{};
     std::optional<HBFReadLookahead> lookahead_;
     enum Role { Unclassified, MainKV, IndexKey, Weight, RoleCount };
@@ -72,7 +75,9 @@ public:
         : clock_(frequency, 1),
           base_(base),
           capacity_(c.queue_capacity),
-          online_config_(c.flashlab_online_read) {
+          online_config_(c.flashlab_online_read),
+          address_group_planes_(c.controller.planes_per_address_group),
+          statistics_interval_ps_(c.controller.statistics_interval_ps) {
         f::SimulationSessionConfig cfg;
         cfg.enable_hbm = false;
         cfg.hbf.host.read_buffer_coalescing_enabled = true;
@@ -112,6 +117,25 @@ public:
     }
 
 private:
+    std::uint64_t map_index_page(std::uint64_t page,
+                                 const StaticRegion& region) const {
+        const auto& d = native_config_.hbf.device;
+        const auto stack_dies = std::uint64_t(d.stacks) * d.channels_per_stack;
+        const auto pages_per_row = stack_dies * d.planes_per_die;
+        const auto row_start = page / pages_per_row * pages_per_row;
+        // Permute complete rows so the mapping cannot alias a neighboring tensor.
+        if (base_ + row_start * d.page_size_bytes < region.begin ||
+            base_ + (row_start + pages_per_row) * d.page_size_bytes >
+                region.end)
+            return page;
+
+        const auto within_row = page - row_start;
+        const auto lane = within_row % address_group_planes_;
+        const auto group = within_row / address_group_planes_;
+        return row_start + group % stack_dies +
+               stack_dies * (group / stack_dies * address_group_planes_ + lane);
+    }
+
     void observe_main_kv_demand(const MemRequest& r,
                                 const StaticRegion& region) {
         auto& recent = recent_demand_[region.begin];
@@ -204,8 +228,14 @@ public:
             initialize();
             const auto* region = static_region(r.global_addr);
             const bool cacheable = region && region->cacheable;
+            std::function<std::uint64_t(std::uint64_t)> map_page;
+            if (region && region->role == IndexKey && address_group_planes_) {
+                map_page = [this, region](std::uint64_t page) {
+                    return map_index_page(page, *region);
+                };
+            }
             if (!online_->submit(r.request_id, r.global_addr - base_,
-                                 r.size_bytes, cacheable, at)) {
+                                 r.size_bytes, cacheable, at, map_page)) {
                 ++stats_.admission_retries;
                 return false;
             }
@@ -273,6 +303,11 @@ public:
         std::vector<MemResponse> out;
         while (!pending_.empty() && pending_.top().ps <= clock_.ticks_at(now)) {
             auto r = pending_.top().r;
+            if (statistics_interval_ps_) {
+                const auto index = static_cast<std::uint64_t>(pending_.top().ps) /
+                                   statistics_interval_ps_;
+                read_bandwidth_bins_[index] += r.size_bytes;
+            }
             pending_.pop();
             out.push_back({r.request_id, r.global_addr, r.tier, true,
                            r.size_bytes, r.operation, 0});
@@ -323,6 +358,16 @@ public:
     }
     MemoryBackendStatistics backend_statistics() const override {
         return stats_;
+    }
+    std::vector<MemoryBandwidthSample> bandwidth_samples() const override {
+        std::vector<MemoryBandwidthSample> samples;
+        samples.reserve(read_bandwidth_bins_.size());
+        for (const auto& [index, bytes] : read_bandwidth_bins_) {
+            const auto start = index * statistics_interval_ps_;
+            samples.push_back({start, start + statistics_interval_ps_,
+                               {{"demand_read", bytes}}, {}});
+        }
+        return samples;
     }
     DeviceCounters device_counters() const override {
         DeviceCounters d;

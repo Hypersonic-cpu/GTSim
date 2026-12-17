@@ -170,7 +170,9 @@ def decoder(options, inputs, execution, layer_specs=None, index_key_alignment=1)
     if execution.get("phase") != "decode":
         raise ValueError("decoder requires execution.phase: decode")
     requests, steps = execution["batch_size"], execution["steps"]
-    inputs = mapping(inputs, "inputs", {"attention_selection", "expert_routing"})
+    inputs = mapping(
+        inputs, "inputs", {"attention_selection", "expert_routing", "selector_cost"}
+    )
     providers, input_hashes = {}, {}
     for stream, prefix in (
         ("attention", "attention_selection"),
@@ -219,6 +221,31 @@ def decoder(options, inputs, execution, layer_specs=None, index_key_alignment=1)
         or min(sms, history, scans, requests, steps) < 1
     ):
         raise ValueError("invalid decode geometry or selector cost")
+    if "selector_cost" in inputs:
+        cost_path = Path(inputs["selector_cost"])
+        rows = mapping(
+            json.loads(cost_path.read_text()),
+            "inputs.selector_cost",
+            {"scans", "refinement"},
+        )
+        for key, minimum in (("scans", 1), ("refinement", 0)):
+            values = rows[key]
+            if (
+                not isinstance(values, list)
+                or len(values) != steps
+                or any(
+                    not isinstance(row, list)
+                    or len(row) != requests
+                    or any(type(value) is not int or value < minimum for value in row)
+                    for row in values
+                )
+            ):
+                raise ValueError(
+                    f"selector {key} requires one valid value per step and request"
+                )
+        scans, refinement = rows["scans"], rows["refinement"]
+        input_hashes["selector_cost"] = sha256(cost_path)
+        selector = {"path": str(cost_path)}
     layout, index_layout = options["layout"], options.get("index_layout", "fp8")
     program, output, selected, contexts = assemble_decode(
         model,
@@ -293,6 +320,10 @@ def main():
     cli.add_argument("--runner", type=Path, required=True)
     cli.add_argument("--out", type=Path, required=True)
     cli.add_argument("--compile-only", action="store_true")
+    cli.add_argument("--measure-operation", action="append", default=[])
+    cli.add_argument("--progress", action="store_true")
+    cli.add_argument("--max-cycles", type=int)
+    cli.add_argument("--oracle", choices=("indexer_read", "top_k", "main_kv_read"))
     args = cli.parse_args()
     try:
         config = declaration(
@@ -493,7 +524,18 @@ def main():
     ]
     if args.compile_only:
         command.append("--compile-only")
-    if measure_selector:
+    if args.progress:
+        command.append("--progress")
+    if args.max_cycles is not None:
+        command.extend(["--max-cycles", str(args.max_cycles)])
+    for operation in args.measure_operation:
+        command.extend(["--measure-operation", operation])
+    if args.oracle == "top_k":
+        command.extend(["--ideal-launch-suffix", "_index_topk"])
+    elif args.oracle:
+        role = {"indexer_read": "index_key_history", "main_kv_read": "main_kv_history"}
+        command.extend(["--ideal-read-role", role[args.oracle]])
+    if measure_selector and args.oracle is None:
         for operation in ("topk_out", "kv_row", "new_row"):
             command.extend(["--measure-memory-operation", operation])
     if workload.get("index_sources"):

@@ -35,6 +35,7 @@ struct ProgramBeginWire {
     int launch_overhead_cycles{};
     bool complete_at_last_node{};
     bool prioritize_hbf_demand{};
+    std::string ideal_read_role, ideal_launch_suffix;
     std::vector<std::string> measure_operations;
     std::vector<std::string> measure_memory_operations;
 };
@@ -279,6 +280,8 @@ void StreamingProgramRunner::receive_program_manifest() {
     symbol_ = begin.symbol;
     launch_overhead_cycles_ = begin.launch_overhead_cycles;
     complete_at_last_node_ = begin.complete_at_last_node;
+    ideal_read_role_ = begin.ideal_read_role;
+    ideal_launch_suffix_ = begin.ideal_launch_suffix;
     measured_operations_ = begin.measure_operations;
     measured_memory_operations_ = begin.measure_memory_operations;
     if (begin.prioritize_hbf_demand) {
@@ -600,6 +603,18 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
                                end.partial_outputs};
             auto built = builder.finish(contract);
             active_dag = std::move(built.dag);
+            const bool ideal_launch = !ideal_launch_suffix_.empty() &&
+                                      launch.id.ends_with(ideal_launch_suffix_);
+            if (!ideal_read_role_.empty()) {
+                for (auto* node : active_dag->nodes) {
+                    if (node->op_type == OpType::CP_DRAM2SRAM_TMA &&
+                        registry_.at(node->matrix_id).role ==
+                            ideal_read_role_) {
+                        node->op_type = OpType::BARRIER;
+                        node->setup_latency = 0;
+                    }
+                }
+            }
             std::vector<MemorySystem::ReadAlias> bindings;
             for (const auto& name : launch.read_aliases) {
                 if (const auto found = aliases_.find(name);
@@ -642,7 +657,7 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
             const auto l2_before = l2_->read_counters();
             const auto links_before = link_bytes(*memory_, simulator_->cycle);
             const auto background_before = memory_->background_cycles();
-            simulator_->attach_graph(*active_dag);
+            if (!ideal_launch) simulator_->attach_graph(*active_dag);
             if (panel)
                 simulator_->node_completion_observer = [&](int node, int now) {
                     panel->complete(node, now);
@@ -657,9 +672,10 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
                 };
             }
             const bool terminal =
-                complete_at_last_node_ &&
+                !ideal_launch && complete_at_last_node_ &&
                 stream_state_.completed_launches + 1 == launches_.size();
-            if (!simulator_->run_active_graph(max_cycles_, false, !terminal))
+            if (!ideal_launch &&
+                !simulator_->run_active_graph(max_cycles_, false, !terminal))
                 throw std::runtime_error("kernel execution timeout");
             simulator_->node_completion_observer = {};
             simulator_->tma_issue_observer = {};
@@ -682,7 +698,7 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
             if (terminal) {
                 terminal_dag_ = std::move(active_dag);
             } else {
-                simulator_->detach_graph();
+                if (!ideal_launch) simulator_->detach_graph();
                 active_dag.reset();
             }
             launch_timing.complete_cycle =
@@ -691,9 +707,10 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
                  link_bytes(*memory_, launch_timing.complete_cycle))
                 launch_timing.link_bytes.emplace(name,
                                                  after - links_before.at(name));
-            launch_timing.background_compute_cycles =
-                simulator_->background_cycles_at_device_complete -
-                background_before;
+            if (!ideal_launch)
+                launch_timing.background_compute_cycles =
+                    simulator_->background_cycles_at_device_complete -
+                    background_before;
             for (const auto& [tier, after] : memory_->tier_counters()) {
                 const auto& before = traffic_before.at(tier);
                 auto& delta = launch_timing.memory[memory_tier_name(tier)];

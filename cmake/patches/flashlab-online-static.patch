@@ -102,7 +102,7 @@ new file mode 100644
 index 0000000..58bcb34
 --- /dev/null
 +++ b/src/host/static_read_controller.hpp
-@@ -0,0 +1,508 @@
+@@ -0,0 +1,510 @@
 +#pragma once
 +
 +#include "physical/simulation_session.hpp"
@@ -187,7 +187,8 @@ index 0000000..58bcb34
 +    }
 +
 +    bool submit(std::uint64_t id, std::uint64_t address, std::uint64_t size,
-+                bool cacheable, double at_ns) {
++                bool cacheable, double at_ns,
++                const std::function<std::uint64_t(std::uint64_t)>& map_page = {}) {
 +        if (!size || size > std::numeric_limits<std::uint64_t>::max() - address ||
 +            parents_.contains(id))
 +            throw std::invalid_argument("invalid online HBF read");
@@ -201,7 +202,8 @@ index 0000000..58bcb34
 +        std::uint64_t queue_bytes[32]{};
 +        std::vector<Fragment> fragments;
 +        for (auto addr = address; addr < address + size;) {
-+            const auto page = addr / page_bytes;
++            const auto logical_page = addr / page_bytes;
++            const auto page = map_page ? map_page(logical_page) : logical_page;
 +            const auto bytes = std::min(address + size - addr, page_bytes - addr % page_bytes);
 +            const auto loc = media_.hbf_static_location(page * page_bytes);
 +            auto& stack = stacks_.at(loc.stack);

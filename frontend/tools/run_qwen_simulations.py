@@ -311,6 +311,9 @@ def run_streaming_interface(
         ),
         "hbf_read_contexts": (producer_options or {}).get("hbf_read_contexts", {}),
         "tensor_roles": (producer_options or {}).get("tensor_roles", {}),
+        "measured_operations": (producer_options or {}).get("measure_operations", []),
+        "ideal_read_role": (producer_options or {}).get("ideal_read_role"),
+        "ideal_launch_suffix": (producer_options or {}).get("ideal_launch_suffix"),
         "max_frame": args.max_frame,
         "runner_sha256": sha(args.runner),
         "max_cycles": args.max_cycles,
@@ -368,6 +371,20 @@ def run_streaming_interface(
                 producer.emit_kernel(message["launch_id"], transport)
             elif kind == "KernelDone":
                 completed.add(message["launch_id"])
+                if getattr(args, "progress", False) and (
+                    len(completed) % 32 == 0 or len(completed) == len(plan.launches)
+                ):
+                    print(
+                        json.dumps(
+                            {
+                                "completed_launches": len(completed),
+                                "total_launches": len(plan.launches),
+                                "launch": message["launch_id"],
+                                "cycle": message["complete_cycle"],
+                            }
+                        ),
+                        flush=True,
+                    )
                 if len(completed) == len(plan.launches) and not program_end_sent:
                     transport.send("ProgramEnd", symbol=plan.symbol)
                     program_end_sent = True
@@ -489,6 +506,13 @@ def main(argv=None):
     parser.add_argument("--max-cycles", type=int)
     parser.add_argument("--max-frame", type=int, default=1 << 20)
     parser.add_argument("--compile-only", action="store_true")
+    parser.add_argument("--measure-operation", action="append", default=[])
+    parser.add_argument("--progress", action="store_true")
+    oracle = parser.add_mutually_exclusive_group()
+    oracle.add_argument(
+        "--ideal-read-role", choices=("index_key_history", "main_kv_history")
+    )
+    oracle.add_argument("--ideal-launch-suffix", choices=("_index_topk",))
     parser.add_argument(
         "--measure-memory-operation",
         action="append",
@@ -672,7 +696,10 @@ def main(argv=None):
         flashaccel=flashaccel_policy is not None,
         compile_metadata=compile_metadata,
         producer_options={
+            "measure_operations": args.measure_operation,
             "measure_memory_operations": args.measure_memory_operation,
+            "ideal_read_role": args.ideal_read_role,
+            "ideal_launch_suffix": args.ideal_launch_suffix,
             "hbf_read_contexts": contexts,
             "tensor_roles": roles,
         },

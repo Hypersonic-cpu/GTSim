@@ -48,6 +48,7 @@ private:
     std::string symbol_, stream_id_;
     int launch_overhead_cycles_{};
     bool complete_at_last_node_{};
+    std::string ideal_read_role_, ideal_launch_suffix_;
     std::vector<std::string> measured_operations_;
     std::vector<std::string> measured_memory_operations_;
     TensorRegistry registry_;

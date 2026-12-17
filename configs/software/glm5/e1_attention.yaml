@@ -1,0 +1,13 @@
+version: 1
+builder: decoder.pre_norm_residual
+parameters:
+  model: configs/software/glm5/model.json
+  layout: packed_fp8
+  index_layout: fp8
+  sms: 132
+  selector_cost: {scans: 2, refinement: 0}
+layers:
+  - id: l6
+    attention:
+      implementation: dsa_mla.split_kv
+      parameters: {splits: 8}
