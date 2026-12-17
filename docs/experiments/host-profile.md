@@ -150,3 +150,32 @@ With GNU libgomp and the same four-thread settings, adding
 The timing payload again matched exactly. Use this setting for mixed
 Python/C++ runs on a shared host if the small wall-time tradeoff is
 acceptable.
+
+## Frontend expansion and encoding
+
+A Python profile of GLM `q_a` and `index_score` put dependency
+resolution and concrete static-expression folding ahead of JSON
+encoding. The frontend now caches bounded expression evaluators,
+stores fewer fields in CTA-local dependency events, and reuses each
+encoded instruction when assembling its JSON frame. It tracks TMA loads
+for prefetch windows only when an eligible window can use them. The
+socket still sends one kernel at a time, with instruction batches
+bounded by 512 records and the smaller of 256 KiB and the transport
+frame limit. The changes use one Python process.
+
+| 1M4F GLM-5.2 Attention, batch 1 | Before | After |
+| --- | ---: | ---: |
+| End-to-end wall time | 196.20 s | 129.58 s |
+| Python CPU time in the streaming run | 149.99 s | 91.52 s |
+| Python peak RSS | 97.56 MiB | 43.73 MiB |
+| C++ runner peak RSS | 2.84 GiB | 2.84 GiB |
+
+These are single runs with the same 128K trace, all-HBM tensor
+placement, a four-thread C++ limit, and GNU libgomp with
+`GOMP_SPINCOUNT=1000`. Peak RSS is per process. The full timing payload,
+including 32 kernel records, memory and link traffic, matched exactly
+at 2,379,857 simulated cycles.
+
+An isolated producer run streamed 533 MiB into a checksum sink. All 32
+per-kernel byte streams matched. CPU time inside kernel emission fell
+from 187.71 s to 96.20 s.
