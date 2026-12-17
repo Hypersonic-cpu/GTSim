@@ -1,4 +1,5 @@
 #include "hbm_address.h"
+#include "memory/base.h"
 #include "memory_clock.h"
 #include <array>
 #include <vector>
@@ -61,6 +62,27 @@ int main() {
                         "scaled capacity mapping alias");
             }
         }
+
+        HBMConfig config;
+        config.model_channels = true;
+        config.stacks = 1;
+        config.capacity_bytes_per_stack = 128ULL << 30;
+        auto backend = make_hbm_backend(config, 1980);
+        const MemRequest inside{1, (64ULL << 30) + 3 * 128, 128,
+                                MemoryOperation::Read, MemoryTier::HBM};
+        require(backend->try_submit(inside, 0),
+                "configured HBM capacity rejected a high address");
+        require(backend->backend_statistics().channel_transactions.at(3) == 1,
+                "extended HBM capacity changed channel striping");
+        auto outside = inside;
+        outside.global_addr = config.capacity_bytes_per_stack;
+        rejected = false;
+        try {
+            backend->try_submit(outside, 0);
+        } catch (const std::out_of_range&) {
+            rejected = true;
+        }
+        require(rejected, "channelized HBM accepted an out-of-range address");
 
         const MemoryClock exact(1000, 500);
         require(exact.ticks_at(0) == 0 && exact.ticks_at(1) == 2 &&

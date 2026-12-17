@@ -1,5 +1,4 @@
 #include "memory/naive.h"
-#include "hbm_address.h"
 namespace GTSim {
 namespace {
 // Per-channel copies of the existing HBM service law. Only active channels are
@@ -7,7 +6,7 @@ namespace {
 class ChannelizedHBM final : public MemoryBackend {
 public:
     ChannelizedHBM(const HBMConfig& config, double frequency)
-        : stacks_(config.stacks) {
+        : capacity_(config.capacity_bytes_per_stack * config.stacks) {
         const int count = config.stacks * config.channels_per_stack;
         auto channel = config;
         channel.read_bw_GBps /= count;
@@ -23,16 +22,20 @@ public:
             request.global_addr % 128 + request.size_bytes > 128)
             throw std::invalid_argument(
                 "channelized naive HBM transaction crosses a 128B stripe");
-        const auto address =
-            decode_h100_hbm_address(request.global_addr, stacks_);
-        if (!channels_[address.channel]->try_submit(request, now)) return false;
-        if (!active_flags_[address.channel]) {
-            active_flags_[address.channel] = true;
-            active_.push_back(address.channel);
+        if (request.global_addr >= capacity_ ||
+            static_cast<std::uint64_t>(request.size_bytes) >
+                capacity_ - request.global_addr)
+            throw std::out_of_range(
+                "physical address exceeds configured HBM stack capacity");
+        const auto channel = (request.global_addr / 128) % channels_.size();
+        if (!channels_[channel]->try_submit(request, now)) return false;
+        if (!active_flags_[channel]) {
+            active_flags_[channel] = true;
+            active_.push_back(channel);
         }
         ++pending_;
         ++stats_.accepted_requests;
-        ++stats_.channel_transactions[address.channel];
+        ++stats_.channel_transactions[channel];
         return true;
     }
     std::vector<MemResponse> step(int now) override {
@@ -80,7 +83,7 @@ public:
     }
 
 private:
-    int stacks_;
+    const std::uint64_t capacity_;
     std::size_t pending_{};
     std::vector<std::unique_ptr<HBMModel>> channels_;
     std::vector<int> active_;
