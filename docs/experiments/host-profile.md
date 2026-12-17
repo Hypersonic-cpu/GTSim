@@ -97,3 +97,56 @@ projection used 9, 2 and 1 of the 132 SMs, respectively. These
 measurements motivate checking idle SM and subpartition work before
 parallelizing the core loop. End-to-end Attention also has a large
 Python graph-production cost.
+
+## Parallel core execution
+
+Build with `GTSIM_ENABLE_OPENMP=ON` and an OpenMP-capable C++ toolchain.
+The simulator defaults to one host thread. Set `GTSIM_CORE_THREADS`
+to the desired upper bound and pin the OpenMP team to physical cores
+for timing comparisons.
+
+```sh
+GTSIM_CORE_THREADS=8 OMP_PLACES=cores OMP_PROC_BIND=close \
+  /usr/bin/time -p build/gtsim_gemm configs/v0.1.0/h100-sxm.yaml \
+  --memory-config configs/v0.1.0/memory_full_hbm-0F5M.yaml 2048 2048 2048
+```
+
+TMA admissions into L2 are evaluated in the original SM order. OpenMP
+runs the local steps after those admissions. Each SM still processes
+local completions and observes TMA completions at the original point
+in its step. The GPU uses at least four assigned SMs per worker and
+skips unassigned SMs when there is no NoC. Graphs with cross-SM
+dependencies, NoC, legacy L2 pipeline operations, TCGEN05 MMA, or
+active prefetch observers use serial stepping. In a parallel profile,
+Core/L1 includes host synchronization and worker wait time.
+
+### Wall-clock comparison
+
+Times are single pinned Release runs on the same host. The standalone
+DAG outputs, including simulated cycles and memory statistics, matched
+the baseline byte for byte. The runs below used
+`OMP_PLACES=cores OMP_PROC_BIND=close OMP_WAIT_POLICY=active` for OpenMP.
+
+| Workload | Before, s | New, 1 thread | New, 2 threads | New, 4 threads | New, 8 threads |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| GEMM 512³, 5M | 0.63 | 0.25 | 0.16 | 0.16 | 0.16 |
+| GEMM 2048³, 5M | 16.47 | 16.32 | 11.18 | 7.30 | 5.00 |
+| FA3 1×32/8, Q128 KV1024, 5M | 2.32 | 1.34 | 0.91 | 0.76 | 0.63 |
+| FA3 1×32/8, Q512 KV2048, 1M4F | 17.32 | 17.00 | 12.42 | 10.29 | 8.56 |
+| GLM `q_a`-shaped GEMM, HBF weights | 49.16 | 3.44 | 3.70 | 3.66 | 3.60 |
+
+On the full batch-1 Layer 6 Attention comparison with 1M4F and all
+tensors in HBM, the complete simulator timing payload matched the
+original run, including all 32 kernels, memory statistics and tensor
+placement. Each run finished at 2,379,857 simulated GPU cycles. The
+original profiled run took 272.00 s wall time. The new one-thread run
+took 234.81 s. Four threads with active OpenMP waiting took 192.60 s
+wall time and 728.44 CPU seconds across the frontend and runner.
+The one-thread run used 234.79 CPU seconds. The choice of waiting
+policy matters when concurrent jobs share the host.
+
+With GNU libgomp and the same four-thread settings, adding
+`GOMP_SPINCOUNT=1000` took 196.20 s wall time and 287.14 CPU seconds.
+The timing payload again matched exactly. Use this setting for mixed
+Python/C++ runs on a shared host if the small wall-time tradeoff is
+acceptable.
