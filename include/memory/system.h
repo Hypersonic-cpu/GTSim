@@ -1,4 +1,5 @@
 #pragma once
+#include "runtime/host_profile.h"
 #include "memory/cache.h"
 
 #include <cassert>
@@ -122,6 +123,8 @@ public:
     }
 
     std::vector<int> step(int current_cycle) {
+        HostProfile::SampleCycle sample(current_cycle, true);
+        HostProfile::Scope interconnect(HostProfile::Component::ICNT);
         last_step_cycle_ = current_cycle;
         std::vector<int> completed = l2_->step(current_cycle);
         collect_l2_requests(current_cycle);
@@ -130,13 +133,21 @@ public:
         retry_controller_admission(current_cycle);
 
         if (hbm_) {
-            for (const auto& response : hbm_->step(current_cycle)) {
+            const auto responses = [&] {
+                HostProfile::Scope host(HostProfile::Component::HBM);
+                return hbm_->step(current_cycle);
+            }();
+            for (const auto& response : responses) {
                 route_response(response, current_cycle);
             }
         }
         if (hbf_) {
-            hbf_->set_foreground_blocked(!pending_hbf_device_.empty());
-            for (const auto& response : hbf_->step(current_cycle)) {
+            const auto responses = [&] {
+                HostProfile::Scope host(HostProfile::Component::HBF);
+                hbf_->set_foreground_blocked(!pending_hbf_device_.empty());
+                return hbf_->step(current_cycle);
+            }();
+            for (const auto& response : responses) {
                 route_response(response, current_cycle);
             }
         }
@@ -620,13 +631,21 @@ private:
     }
 
     void retry_controller_admission(int current_cycle) {
-        while (hbm_ && !pending_hbm_device_.empty() &&
-               hbm_->try_submit(pending_hbm_device_.front(), current_cycle)) {
-            pending_hbm_device_.pop_front();
+        if (hbm_ && !pending_hbm_device_.empty()) {
+            HostProfile::Scope host(HostProfile::Component::HBM);
+            while (
+                !pending_hbm_device_.empty() &&
+                hbm_->try_submit(pending_hbm_device_.front(), current_cycle)) {
+                pending_hbm_device_.pop_front();
+            }
         }
-        while (hbf_ && !pending_hbf_device_.empty() &&
-               hbf_->try_submit(pending_hbf_device_.front(), current_cycle)) {
-            pending_hbf_device_.pop_front();
+        if (hbf_ && !pending_hbf_device_.empty()) {
+            HostProfile::Scope host(HostProfile::Component::HBF);
+            while (
+                !pending_hbf_device_.empty() &&
+                hbf_->try_submit(pending_hbf_device_.front(), current_cycle)) {
+                pending_hbf_device_.pop_front();
+            }
         }
     }
 

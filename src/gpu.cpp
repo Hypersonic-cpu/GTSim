@@ -1,4 +1,5 @@
 #include "gpu.h"
+#include "runtime/host_profile.h"
 
 namespace GTSim {
 
@@ -47,6 +48,8 @@ static bool enqueue_forward_to_destination_sram(
 }
 
 void GPU::step(int current_cycle) {
+    HostProfile::SampleCycle sample(current_cycle);
+    HostProfile::Scope tick(HostProfile::Component::Other);
     // Step 1: Step L2 and its DRAM backend through the memory system.
     auto completed = memory_system->step(current_cycle);
     for (int node_id : completed) {
@@ -66,54 +69,60 @@ void GPU::step(int current_cycle) {
         }
     }
 
-    // Step 2: Retry forward->SRAM failures (destination SRAM backpressure).
-    if (noc) {
-        size_t forward_retry_count = forward_to_sram_retry_queue.size();
-        while (forward_retry_count-- > 0) {
-            NoCForwardRetryEntry retry = forward_to_sram_retry_queue.front();
-            forward_to_sram_retry_queue.pop_front();
-            if (!enqueue_forward_to_destination_sram(retry.req, current_cycle,
-                                                     sms, pending_remote_reads,
-                                                     pending_remote_writes)) {
-                forward_to_sram_retry_queue.push_back(retry);
-            }
-        }
-    }
-
-    // Step 3: Step NoC and handle completed NoC requests
-    if (noc) {
-        auto noc_completed = noc->step(current_cycle);
-        for (const auto& req : noc_completed) {
-            if (req.phase == NoCPhase::FORWARD) {
-                // Forward complete: enqueue to target SM's SRAM.
-                // If SRAM is full, keep request and retry next cycle.
+    {
+        HostProfile::Scope interconnect(HostProfile::Component::ICNT);
+        // Step 2: Retry forward->SRAM failures (destination SRAM backpressure).
+        if (noc) {
+            size_t forward_retry_count = forward_to_sram_retry_queue.size();
+            while (forward_retry_count-- > 0) {
+                NoCForwardRetryEntry retry =
+                    forward_to_sram_retry_queue.front();
+                forward_to_sram_retry_queue.pop_front();
                 if (!enqueue_forward_to_destination_sram(
-                        req, current_cycle, sms, pending_remote_reads,
+                        retry.req, current_cycle, sms, pending_remote_reads,
                         pending_remote_writes)) {
-                    forward_to_sram_retry_queue.push_back({req});
+                    forward_to_sram_retry_queue.push_back(retry);
                 }
-            } else {
-                // RETURN complete: read data arrived back at source SM
-                route_completion_to_origin(req.node_id, req.src_sm_id,
-                                           current_cycle, node_id_to_sp, sms);
             }
         }
 
-        // Retry return-hop enqueue after NoC step so freed queue slots are
-        // visible before new forward traffic is injected by SM pipelines.
-        size_t return_retry_count = return_retry_queue.size();
-        while (return_retry_count-- > 0) {
-            NoCReturnRetryEntry retry = return_retry_queue.front();
-            return_retry_queue.pop_front();
-            const auto& entry = retry.entry;
-            if (!noc->enqueue_return(entry.node_id, entry.src_sm_id,
-                                     entry.dst_sm_id, entry.bytes,
-                                     entry.bank_conflict, current_cycle)) {
-                return_retry_queue.push_back(retry);
+        // Step 3: Step NoC and handle completed NoC requests
+        if (noc) {
+            auto noc_completed = noc->step(current_cycle);
+            for (const auto& req : noc_completed) {
+                if (req.phase == NoCPhase::FORWARD) {
+                    // Forward complete: enqueue to target SM's SRAM.
+                    // If SRAM is full, keep request and retry next cycle.
+                    if (!enqueue_forward_to_destination_sram(
+                            req, current_cycle, sms, pending_remote_reads,
+                            pending_remote_writes)) {
+                        forward_to_sram_retry_queue.push_back({req});
+                    }
+                } else {
+                    // RETURN complete: read data arrived back at source SM
+                    route_completion_to_origin(req.node_id, req.src_sm_id,
+                                               current_cycle, node_id_to_sp,
+                                               sms);
+                }
+            }
+
+            // Retry return-hop enqueue after NoC step so freed queue slots are
+            // visible before new forward traffic is injected by SM pipelines.
+            size_t return_retry_count = return_retry_queue.size();
+            while (return_retry_count-- > 0) {
+                NoCReturnRetryEntry retry = return_retry_queue.front();
+                return_retry_queue.pop_front();
+                const auto& entry = retry.entry;
+                if (!noc->enqueue_return(entry.node_id, entry.src_sm_id,
+                                         entry.dst_sm_id, entry.bytes,
+                                         entry.bank_conflict, current_cycle)) {
+                    return_retry_queue.push_back(retry);
+                }
             }
         }
     }
 
+    HostProfile::Scope cores(HostProfile::Component::Core);
     // Step 4: Step each SM
     // If NoC is enabled, collect unhandled SRAM completions (remote accesses)
     if (noc) {

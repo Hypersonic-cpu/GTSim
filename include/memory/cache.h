@@ -1,5 +1,6 @@
 #pragma once
 
+#include "runtime/host_profile.h"
 #include "dag_node.h"
 #include "mem_conf.h"
 #include "memory/base.h"
@@ -687,6 +688,7 @@ public:
 
     bool enqueue_transaction_key(int node_id, const CacheLineKey& key,
                                  bool is_write) {
+        HostProfile::Scope host(HostProfile::Component::L2);
         if (!can_accept_transaction()) {
             return false;
         }
@@ -750,6 +752,7 @@ public:
     }
 
     std::vector<int> step(int current_cycle) {
+        HostProfile::Scope host(HostProfile::Component::L2);
         std::vector<int> completed;
         // Both hit and response paths append at the current cycle plus the
         // same fixed L2 latency. Completion times are therefore nondecreasing.
@@ -802,6 +805,7 @@ public:
     }
 
     void handle_response(const MemResponse& response, int current_cycle) {
+        HostProfile::Scope host(HostProfile::Component::L2);
         if (!response.completed) {
             throw std::runtime_error("memory backend failed request " +
                                      std::to_string(response.request_id) +
