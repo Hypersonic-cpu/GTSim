@@ -12,6 +12,7 @@ import struct
 from typing import Any
 
 from parser import ast as A
+from .cta_expansion import expand_ctas, expansion_options
 from .expand_native import NativeExpander
 from .static import EMPTY, Resolver, bound_resolver
 from .opt.prefetch import PageBudget, spans
@@ -230,6 +231,7 @@ class ExecutionIRProducer:
         self.plan = plan
         self.options = options or {}
         self._active_launch = None
+        self.cta_reuse, self.cta_workers = expansion_options()
 
     def emit_program_manifest(self, writer):
         writer.send(
@@ -490,7 +492,9 @@ class ExecutionIRProducer:
                     output_ids.add(node.tensor)
 
             expander = NativeExpander(region, resolver, by_name)
-            expander.expand_to(emit_cta, emit_instruction)
+            op_count = expand_ctas(
+                expander, emit_cta, emit_instruction, self.cta_reuse, self.cta_workers
+            )
             flush_instructions()
 
             if lookahead is not None:
@@ -517,7 +521,7 @@ class ExecutionIRProducer:
             ]
             writer.send(
                 "KernelEnd",
-                op_count=expander.next_node_id,
+                op_count=op_count,
                 cta_count=len(ctas),
                 outputs=sorted(output_ids),
                 partial_outputs=partial,

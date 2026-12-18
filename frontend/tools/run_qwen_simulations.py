@@ -5,6 +5,7 @@ from ast import literal_eval
 from dataclasses import replace
 import hashlib
 import json
+import os
 from pathlib import Path
 import resource
 import socket
@@ -315,6 +316,8 @@ def run_streaming_interface(
         "ideal_read_role": (producer_options or {}).get("ideal_read_role"),
         "ideal_launch_suffix": (producer_options or {}).get("ideal_launch_suffix"),
         "max_frame": args.max_frame,
+        "cta_reuse": producer.cta_reuse,
+        "cta_workers": producer.cta_workers,
         "runner_sha256": sha(args.runner),
         "max_cycles": args.max_cycles,
         "context_length": args.context_length,
@@ -394,7 +397,11 @@ def run_streaming_interface(
                 raise RuntimeError(message.get("message", "GTSim stream error"))
             else:
                 raise RuntimeError(f"unexpected GTSim stream message: {kind}")
-        returncode = process.wait()
+        # Reap the runner separately so its CPU and RSS exclude CTA workers.
+        worker_usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+        _, status, cpp_usage = os.wait4(process.pid, 0)
+        process.returncode = os.waitstatus_to_exitcode(status)
+        returncode = process.returncode
     except BaseException:
         failures.append(traceback.format_exc())
         process.terminate()
@@ -404,21 +411,22 @@ def run_streaming_interface(
         parent.close()
         log.close()
     python_after = resource.getrusage(resource.RUSAGE_SELF)
-    children_after = resource.getrusage(resource.RUSAGE_CHILDREN)
     python_cpu_seconds = (
         python_after.ru_utime
         + python_after.ru_stime
         - python_before.ru_utime
         - python_before.ru_stime
     )
-    cpp_cpu_seconds = (
-        children_after.ru_utime
-        + children_after.ru_stime
+    worker_cpu_seconds = (
+        worker_usage.ru_utime
+        + worker_usage.ru_stime
         - children_before.ru_utime
         - children_before.ru_stime
     )
+    cpp_cpu_seconds = cpp_usage.ru_utime + cpp_usage.ru_stime
     python_peak_rss_kib = int(python_after.ru_maxrss)
-    cpp_peak_rss_kib = int(children_after.ru_maxrss)
+    cpp_peak_rss_kib = int(cpp_usage.ru_maxrss)
+    worker_peak_rss_kib = int(worker_usage.ru_maxrss) if worker_cpu_seconds else 0
     outcome = {
         "version": "stream-v2",
         "batch": params.get("B"),
@@ -430,9 +438,11 @@ def run_streaming_interface(
         "elapsed_seconds": perf_counter() - start,
         "python_cpu_seconds": python_cpu_seconds,
         "cpp_cpu_seconds": cpp_cpu_seconds,
+        "python_worker_cpu_seconds": worker_cpu_seconds,
         "python_peak_rss_kib": python_peak_rss_kib,
         "cpp_peak_rss_kib": cpp_peak_rss_kib,
-        "peak_rss_kib": max(python_peak_rss_kib, cpp_peak_rss_kib),
+        "python_worker_peak_rss_kib": worker_peak_rss_kib,
+        "peak_rss_kib": max(python_peak_rss_kib, cpp_peak_rss_kib, worker_peak_rss_kib),
         "compile_metadata": compile_metadata,
         "kernels": [],
         "errors": failures,

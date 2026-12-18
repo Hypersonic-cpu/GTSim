@@ -1,0 +1,258 @@
+"""Bounded kernel-local CTA expansion without changing the execution stream."""
+
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
+from itertools import chain, islice
+import multiprocessing
+import os
+
+from parser import ast as A
+
+from .cta_template import (
+    CTATemplate,
+    ExpressionAxes,
+    MAX_CTA_INSTRUCTIONS,
+    TemplateLimit,
+    TemplatePlan,
+    UnsupportedTemplate,
+    expression_node,
+    loop_expressions,
+)
+from .expand_native import NativeExpander
+from .static import Resolver
+
+
+def expansion_options():
+    reuse = os.environ.get("GTSIM_CTA_REUSE", "1")
+    workers = int(os.environ.get("GTSIM_CTA_WORKERS", "1"))
+    if reuse not in ("0", "1") or workers < 1:
+        raise ValueError(
+            "CTA reuse must be 0 or 1 and CTA worker count must be positive"
+        )
+    return reuse == "1", workers
+
+
+def _range(loop, resolver):
+    return range(*(resolver.value(value) for value in loop_expressions(loop)))
+
+
+def _points(expander):
+    region = expander.region
+    if not region.domain.loops:
+        return None
+    first, *remaining = region.domain.loops
+    if first.variable != region.cta_variable:
+        return None
+    axes = ExpressionAxes(expander.resolver, first.variable, set())
+    fixed = {}
+    for loop in remaining:
+        if loop.variable == first.variable or loop.variable in fixed:
+            return None
+        if any(
+            axes.expression_axes(expression_node(value))[0]
+            for value in loop_expressions(loop)
+        ):
+            return None
+        values = _range(loop, expander.resolver.at(fixed))
+        if len(values) != 1:
+            return None
+        fixed[loop.variable] = values[0]
+
+    def points():
+        for value in _range(first, expander.resolver):
+            point = {first.variable: value, **fixed}
+            resolver = expander.resolver.at(point)
+            if not any(
+                guard.iterations and not resolver.value(guard.condition)
+                for guard in region.static_ifs
+            ):
+                yield point
+
+    return points()
+
+
+def _emit_header(expander, identity, resolver, emit_cta):
+    resources = expander.region.resources
+    emit_cta(
+        A.CTA(
+            identity,
+            resolver.value(expander.region.sm.expression),
+            resources.warps,
+            resources.shared_bytes,
+            resources.register_bytes,
+        )
+    )
+
+
+def _serial_cta(expander, point, resolver, identity, base, emit_instruction):
+    expander.prepare_cta(identity, base)
+    expander.emit_instruction_callback = emit_instruction
+    try:
+        expander.expand_point(point, resolver, identity)
+    finally:
+        expander.emit_instruction_callback = None
+
+
+def _template(expander, first, second):
+    try:
+        plan = TemplatePlan(expander)
+        resolver = expander.resolver.at(first).materialize_constants()
+        key = plan.signature(resolver)
+        second_scope = expander.resolver.at(second).materialize_constants()
+        if key != plan.signature(second_scope):
+            return None, None
+        return plan, CTATemplate(
+            plan, expander, first, resolver, key, plan.offsets_at(resolver)
+        )
+    except (UnsupportedTemplate, TemplateLimit, ValueError, TypeError):
+        return None, None
+
+
+def _emit_templates(expander, points, plan, template, emit_cta, emit_instruction):
+    base = 0
+    for identity, point in enumerate(points):
+        resolver = expander.resolver.at(point)
+        _emit_header(expander, identity, resolver, emit_cta)
+        try:
+            resolver.materialize_constants()
+            key = plan.signature(resolver)
+            shifts = (
+                template.shifts(plan.offsets_at(resolver), expander.tensors)
+                if key == template.key
+                else None
+            )
+        except (UnsupportedTemplate, ValueError, TypeError):
+            shifts = None
+        if shifts is None:
+            _serial_cta(expander, point, resolver, identity, base, emit_instruction)
+            base = expander.next_node_id
+        else:
+            template.emit(
+                point,
+                identity,
+                base,
+                identity * expander.region.resources.warps,
+                shifts,
+                emit_instruction,
+            )
+            base += len(template.nodes)
+    return base
+
+
+_worker_expander = None
+
+
+def _initialize_worker(region, context, values, tensors):
+    global _worker_expander
+    _worker_expander = NativeExpander(region, Resolver(context, values), tensors)
+
+
+def _expand_worker(point, identity):
+    expander = _worker_expander
+    expander.warp_bases.clear()
+    nodes = []
+
+    def collect(node):
+        if len(nodes) == MAX_CTA_INSTRUCTIONS:
+            raise TemplateLimit
+        nodes.append(node)
+
+    try:
+        _serial_cta(expander, point, expander.resolver.at(point), identity, 0, collect)
+    except TemplateLimit:
+        return None
+    return nodes
+
+
+def _emit_parallel(expander, points, workers, emit_cta, emit_instruction):
+    tensors = {
+        step.region.tensor: expander.tensors[step.region.tensor]
+        for op in expander.region.ops
+        for step in op.steps
+        if step.region is not None
+    }
+    args = (
+        expander.region,
+        expander.resolver.context,
+        expander.resolver.values,
+        tensors,
+    )
+    jobs = enumerate(points)
+    pending = deque()
+    base = 0
+    with ProcessPoolExecutor(
+        max_workers=workers,
+        mp_context=multiprocessing.get_context("spawn"),
+        initializer=_initialize_worker,
+        initargs=args,
+    ) as pool:
+
+        def submit(job):
+            identity, point = job
+            pending.append((job, pool.submit(_expand_worker, point, identity)))
+
+        for job in islice(jobs, workers):
+            submit(job)
+        # Emit in launch order while limiting outstanding CTA results to the pool size.
+        while pending:
+            (identity, point), future = pending.popleft()
+            nodes = future.result()
+            del future
+            job = next(jobs, None)
+            if job is not None:
+                submit(job)
+            resolver = expander.resolver.at(point)
+            _emit_header(expander, identity, resolver, emit_cta)
+            if nodes is None:
+                _serial_cta(expander, point, resolver, identity, base, emit_instruction)
+                base = expander.next_node_id
+                continue
+            for node in nodes:
+                emit_instruction(
+                    replace(
+                        node,
+                        id=base + node.id,
+                        after_issue=tuple(base + dep for dep in node.after_issue),
+                        after_complete=tuple(base + dep for dep in node.after_complete),
+                    )
+                )
+            base += len(nodes)
+            del nodes
+    return base
+
+
+def expand_ctas(expander, emit_cta, emit_instruction, reuse, workers):
+    if reuse or workers > 1:
+        try:
+            points = _points(expander)
+        except (ValueError, TypeError, OverflowError):
+            points = None
+        if points is not None:
+            prefix = tuple(islice(points, 2))
+            if len(prefix) == 2:
+                if reuse:
+                    plan, template = _template(expander, *prefix)
+                    if template is not None:
+                        return _emit_templates(
+                            expander,
+                            chain(prefix, points),
+                            plan,
+                            template,
+                            emit_cta,
+                            emit_instruction,
+                        )
+                if workers > 1:
+                    pipeline = expander.region.domain.pipeline.loop
+                    # Amortize worker startup and transfer on substantial CTAs.
+                    scope = expander.resolver.at(prefix[0]).materialize_constants()
+                    if len(_range(pipeline, scope)) >= 32:
+                        return _emit_parallel(
+                            expander,
+                            chain(prefix, points),
+                            workers,
+                            emit_cta,
+                            emit_instruction,
+                        )
+    expander.expand_to(emit_cta, emit_instruction)
+    return expander.next_node_id

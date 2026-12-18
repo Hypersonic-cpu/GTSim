@@ -30,6 +30,7 @@ class NativeExpander:
         self.next_node_id = 0
         self.emit_cta_callback = None
         self.emit_instruction_callback = None
+        self.capture_instruction = None
         outer = tuple(loop.variable for loop in region.domain.loops)
         self.index_fields = {
             tuple(sorted(outer)),
@@ -245,14 +246,15 @@ class NativeExpander:
                     ),
                     point.get(self.pipeline_variable),
                 )
-                if self.emit_instruction_callback is not None:
+                if self.capture_instruction is not None:
+                    self.capture_instruction(instruction, step, pattern.id, step_id)
+                elif self.emit_instruction_callback is not None:
                     self.emit_instruction_callback(instruction)
                 self.next_node_id += 1
                 self.register(pattern.id, step_id, cta, point, executor, (identity,))
 
     def expand(self):
         cta_ids = {}
-        pipeline = self.region.domain.pipeline.loop
         for point in iterations(self.region.domain.loops, self.resolver, {}):
             resolver = self.resolver.at(point)
             if any(
@@ -279,17 +281,26 @@ class NativeExpander:
                 if self.emit_cta_callback is not None:
                     self.emit_cta_callback(cta_record)
             cta = cta_ids[local_cta]
-            outer_scope = resolver.materialize_constants()
-            self.scope_resolver = outer_scope
-            for pattern in self.ops_by_scope[A.Scope.PROLOGUE]:
-                self.pattern(pattern, point, cta)
-            for iteration in iterations((pipeline,), outer_scope, point):
-                self.scope_resolver = outer_scope.at(iteration).materialize_constants()
-                for pattern in self.ops_by_scope[A.Scope.PIPELINE]:
-                    self.pattern(pattern, iteration, cta)
-            self.scope_resolver = outer_scope
-            for pattern in self.ops_by_scope[A.Scope.EPILOGUE]:
-                self.pattern(pattern, point, cta)
+            self.expand_point(point, resolver, cta)
+
+    def prepare_cta(self, cta, node_base=0):
+        self.index.clear()
+        self.warp_bases[cta] = cta * self.region.resources.warps
+        self.next_node_id = node_base
+
+    def expand_point(self, point, resolver, cta):
+        pipeline = self.region.domain.pipeline.loop
+        outer_scope = resolver.materialize_constants()
+        self.scope_resolver = outer_scope
+        for pattern in self.ops_by_scope[A.Scope.PROLOGUE]:
+            self.pattern(pattern, point, cta)
+        for iteration in iterations((pipeline,), outer_scope, point):
+            self.scope_resolver = outer_scope.at(iteration).materialize_constants()
+            for pattern in self.ops_by_scope[A.Scope.PIPELINE]:
+                self.pattern(pattern, iteration, cta)
+        self.scope_resolver = outer_scope
+        for pattern in self.ops_by_scope[A.Scope.EPILOGUE]:
+            self.pattern(pattern, point, cta)
 
     def expand_to(self, emit_cta, emit_instruction):
         """Expand one region while emitting each record immediately."""
