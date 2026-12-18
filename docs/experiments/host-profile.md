@@ -179,3 +179,85 @@ at 2,379,857 simulated cycles.
 An isolated producer run streamed 533 MiB into a checksum sink. All 32
 per-kernel byte streams matched. CPU time inside kernel emission fell
 from 187.71 s to 96.20 s.
+
+## Corrected all-HBM and 4F1M placement sweep
+
+Both packages run the same GLM-5.2 Layer 6 Attention DAG with batch 1,
+a 128K history, one cold decode step and 32 kernels. The all-HBM
+baseline uses the existing 5M Simple HBM profile at 3,100 GB/s. The
+4F1M case uses the E1 B4 profile with the 96 MiB cache budget per HBF
+stack, four striped FlashLab HBFSim stacks and the 620 GB/s HBM stack.
+Weights and committed Main KV and Index Keys are placed in HBF.
+Intermediates and current-token KV and Index Key appends are in HBM.
+
+The three implementations are the original runner at `2be92b1`, the
+optimized C++ runner with the original Python frontend, and that runner
+with the optimized Python frontend at `f5a9cbc`. The original frontend
+is identical to the one at `53f0d8b`. All C++ runs include the same
+host-time instrumentation. The original is serial. Both optimized
+implementations are tested at C++ thread limits 1, 4, 8 and 16. The
+Python frontend and its math libraries use one thread. The runs use
+GNU libgomp, `OMP_PLACES=cores`, `OMP_PROC_BIND=close`,
+`OMP_WAIT_POLICY=active` and `GOMP_SPINCOUNT=1000`. Both optimized
+versions in a thread lane use the same CPU affinity. Lanes used
+different physical cores on the shared host.
+
+End-to-end wall time is measured around the complete experiment
+command. Speedups use the original wall time for the same placement.
+The `Frontend` bucket counts C++ wall time in blocking socket reads
+after a nonblocking probe found no available data. Frontend work done
+while C++ receives and parses an earlier batch can overlap. GPU
+simulation starts after the complete kernel arrives. The simulation
+bucket is timed separately, and its breakdown uses the relative
+component samples to apportion that bucket. Other host time includes
+active stream decoding, graph construction, setup and reporting.
+The end-to-end breakdown adds wall-time buckets and does not add the
+two processes' CPU times.
+
+### End-to-end results
+
+The values are seconds. Other includes the sampled simulation residual
+and host time outside the simulation and frontend wait buckets. Speedup
+is relative to the original result in the same placement. Each row is
+one pinned run on the shared host.
+
+| Package | Version | C++ threads | E2E | Frontend | Core/L1 | L2 | ICNT | HBM | HBF | Other | Speedup |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5M all HBM | Original | 1 | 256.52 | 145.59 | 87.89 | 4.62 | 1.32 | 0.54 | 0.00 | 16.55 | 1.00× |
+| 5M all HBM | C++ optimized | 1 | 213.71 | 135.58 | 58.63 | 3.40 | 1.31 | 0.40 | 0.00 | 14.40 | 1.20× |
+| 5M all HBM | C++ optimized | 4 | 186.58 | 146.00 | 17.99 | 3.40 | 0.99 | 0.34 | 0.00 | 17.86 | 1.37× |
+| 5M all HBM | C++ optimized | 8 | 171.75 | 136.37 | 15.44 | 2.28 | 0.76 | 0.24 | 0.00 | 16.65 | 1.49× |
+| 5M all HBM | C++ optimized | 16 | 171.01 | 136.51 | 15.37 | 2.48 | 0.90 | 0.25 | 0.00 | 15.50 | 1.50× |
+| 5M all HBM | C++ and Python optimized | 1 | 162.82 | 84.96 | 56.90 | 4.00 | 1.43 | 0.45 | 0.00 | 15.07 | 1.58× |
+| 5M all HBM | C++ and Python optimized | 4 | 131.19 | 85.65 | 21.87 | 4.16 | 1.26 | 0.43 | 0.00 | 17.82 | 1.96× |
+| 5M all HBM | C++ and Python optimized | 8 | 118.32 | 82.86 | 15.30 | 2.42 | 0.79 | 0.24 | 0.00 | 16.71 | 2.17× |
+| 5M all HBM | C++ and Python optimized | 16 | 121.84 | 87.19 | 16.03 | 2.60 | 1.01 | 0.27 | 0.00 | 14.75 | 2.11× |
+| 4F1M | Original | 1 | 908.38 | 138.55 | 735.43 | 5.69 | 4.29 | 0.88 | 4.80 | 18.74 | 1.00× |
+| 4F1M | C++ optimized | 1 | 594.57 | 144.54 | 419.11 | 6.28 | 4.30 | 0.78 | 4.55 | 15.01 | 1.53× |
+| 4F1M | C++ optimized | 4 | 244.35 | 137.04 | 79.96 | 3.47 | 3.12 | 0.46 | 2.82 | 17.48 | 3.72× |
+| 4F1M | C++ optimized | 8 | 269.80 | 139.34 | 93.20 | 6.51 | 4.96 | 0.59 | 4.77 | 20.44 | 3.37× |
+| 4F1M | C++ optimized | 16 | 227.98 | 135.05 | 64.28 | 4.49 | 3.46 | 0.46 | 3.29 | 16.95 | 3.98× |
+| 4F1M | C++ and Python optimized | 1 | 532.38 | 84.64 | 418.60 | 4.82 | 3.76 | 0.78 | 4.16 | 15.63 | 1.71× |
+| 4F1M | C++ and Python optimized | 4 | 187.09 | 85.63 | 74.64 | 3.70 | 3.27 | 0.45 | 2.97 | 16.44 | 4.86× |
+| 4F1M | C++ and Python optimized | 8 | 194.13 | 83.56 | 77.75 | 5.56 | 3.35 | 0.45 | 3.69 | 19.75 | 4.68× |
+| 4F1M | C++ and Python optimized | 16 | 169.59 | 83.47 | 60.63 | 3.21 | 2.94 | 0.45 | 2.56 | 16.32 | 5.36× |
+
+The complete simulated timing payload matched across all nine runs
+within each placement. The 5M runs finished in 1,919,212 cycles
+and read 369,657,088 bytes from HBM. The 4F1M runs finished in
+15,941,852 cycles and read 367,563,776 bytes from HBF and 2,093,312
+bytes from HBM. There were no physical HBF writes. All 16 HBF
+allocations were weights, committed Main KV or committed Index Keys.
+The remaining 39 allocations were in HBM.
+
+The fastest 5M run used eight C++ threads. Its wall time was 118.32 s,
+with 82.86 s of frontend wait and 19.45 s of simulation. The fastest
+4F1M run used sixteen threads and finished in 169.59 s, with
+83.47 s of frontend wait and 72.12 s of simulation. Compared with
+four threads in 4F1M, sixteen saved 17.50 s of wall time and consumed
+1,014.88 CPU seconds across the process tree, up from 420.54 CPU
+seconds. Four threads offer lower CPU cost for concurrent sweeps.
+
+Across the optimized-Python runs, the frontend stayed below 45 MiB
+peak RSS. The C++ runner was about 2.84 GiB for 5M and 3.00 GiB for
+4F1M. These RSS measurements are per process.
