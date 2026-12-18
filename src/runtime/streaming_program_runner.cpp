@@ -1,4 +1,5 @@
 #include "runtime/streaming_program_runner.h"
+#include "runtime/host_profile.h"
 
 #include "memory/base.h"
 #include "kernel_prefetch_session.h"
@@ -502,6 +503,7 @@ void StreamingProgramRunner::retry_deferred_prefetches() {
 
 void StreamingProgramRunner::synchronize_memory() {
     if (!memory_ || complete_at_last_node_) return;
+    HostProfile::PhaseScope simulation(HostProfile::Phase::Simulation);
     while (simulator_->cycle < max_cycles_) {
         retry_deferred_prefetches();
         if (memory_->idle() && deferred_prefetches_.empty()) break;
@@ -647,10 +649,14 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
             launch_timing.launch_cycle = simulator_->cycle;
             launch_timing.background_at_launch =
                 memory_->pending_background_requests();
-            for (int i = 0; i < launch_overhead_cycles_; ++i) {
-                if (simulator_->cycle >= max_cycles_)
-                    throw std::runtime_error("launch overhead timeout");
-                memory_->step(++simulator_->cycle);
+            {
+                HostProfile::PhaseScope simulation(
+                    HostProfile::Phase::Simulation);
+                for (int i = 0; i < launch_overhead_cycles_; ++i) {
+                    if (simulator_->cycle >= max_cycles_)
+                        throw std::runtime_error("launch overhead timeout");
+                    memory_->step(++simulator_->cycle);
+                }
             }
             launch_timing.start_cycle = simulator_->cycle;
             launch_timing.l2_lines_before = l2_->resident_line_count();
@@ -802,6 +808,7 @@ void StreamingProgramRunner::execute_command(const CommandDef& command) {
 }
 
 ProgramTiming StreamingProgramRunner::run() {
+    HostProfile::PhaseScope program(HostProfile::Phase::Program);
     try {
         receive_program_manifest();
         for (const auto& command : commands_) execute_command(command);

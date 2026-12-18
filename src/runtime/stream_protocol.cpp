@@ -1,4 +1,5 @@
 #include "runtime/stream_protocol.h"
+#include "runtime/host_profile.h"
 
 #include <cerrno>
 #include <cstring>
@@ -18,13 +19,23 @@ namespace {
 void read_all(int fd, void* destination, std::size_t bytes) {
     auto* out = static_cast<char*>(destination);
     std::size_t offset = 0;
+    const bool profile =
+        HostProfile::profile.output && *HostProfile::profile.output;
     while (offset < bytes) {
-        const auto result = ::recv(fd, out + offset, bytes - offset, 0);
+        auto result = ::recv(fd, out + offset, bytes - offset,
+                             profile ? MSG_DONTWAIT : 0);
+        int error = errno;
+        if (profile && result < 0 &&
+            (error == EAGAIN || error == EWOULDBLOCK)) {
+            HostProfile::PhaseScope wait(HostProfile::Phase::Frontend);
+            result = ::recv(fd, out + offset, bytes - offset, 0);
+            error = errno;
+        }
         if (result == 0) throw std::runtime_error("stream transport EOF");
         if (result < 0) {
-            if (errno == EINTR) continue;
+            if (error == EINTR) continue;
             throw std::runtime_error(std::string("stream receive failed: ") +
-                                     std::strerror(errno));
+                                     std::strerror(error));
         }
         offset += static_cast<std::size_t>(result);
     }

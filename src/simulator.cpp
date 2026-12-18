@@ -1,4 +1,5 @@
 #include "simulator.h"
+#include "runtime/host_profile.h"
 #include "hbf_address.h"
 #include <algorithm>
 #include <cctype>
@@ -380,6 +381,7 @@ bool Simulator::run(int max_cycles, bool verbose, bool drain_foreground) {
         cycle = std::max(0, config.startup_delay_cycles - 1);
     }
 
+    HostProfile::PhaseScope simulation(HostProfile::Phase::Simulation);
     while (cycle < max_cycles) {
         step();
         if (verbose && cycle % 10000 == 0) {
@@ -409,6 +411,7 @@ bool Simulator::run(int max_cycles, bool verbose, bool drain_foreground) {
             *output_stream << (drain_foreground ? "Memory drained at cycle: "
                                                 : "DAG completed at cycle: ")
                            << drain_cycle << "\n";
+            simulation.stop();
             print_statistics(verbose);
             print_results();
             return true;

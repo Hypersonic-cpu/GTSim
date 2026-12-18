@@ -11,11 +11,15 @@ namespace GTSim::HostProfile {
 enum class Component { Other, Core, L2, ICNT, HBM, HBF, Count };
 constexpr std::array names{"other", "core_l1", "l2", "icnt", "hbm", "hbf"};
 
+enum class Phase { Frontend, Simulation, Program, Count };
+constexpr std::array phase_names{"frontend", "simulation", "program"};
+
 using Clock = std::chrono::steady_clock;
 
 struct Profile {
     const char* output = std::getenv("GTSIM_HOST_PROFILE");
     std::array<std::uint64_t, static_cast<unsigned>(Component::Count)> ns{};
+    std::array<std::uint64_t, static_cast<unsigned>(Phase::Count)> wall_ns{};
     std::uint64_t samples{};
     std::uint64_t memory_only_samples{};
 
@@ -30,12 +34,45 @@ struct Profile {
             if (i) file << ',';
             file << "\n    \"" << names[i] << "\": " << ns[i];
         }
+        file << "\n  },\n  \"wall_ns\": {";
+        for (unsigned i = 0; i < phase_names.size(); ++i) {
+            if (i) file << ',';
+            file << "\n    \"" << phase_names[i] << "\": " << wall_ns[i];
+        }
         file << "\n  }\n}\n";
     }
 };
 
 inline thread_local Profile profile;
 inline thread_local bool sampling = false;
+
+class PhaseScope {
+public:
+    explicit PhaseScope(Phase phase)
+        : phase_(phase) {
+        if (profile.output && *profile.output) start_ = Clock::now();
+    }
+
+    ~PhaseScope() {
+        stop();
+    }
+
+    void stop() {
+        if (start_ == Clock::time_point{}) return;
+        const auto elapsed = Clock::now() - start_;
+        profile.wall_ns[static_cast<unsigned>(phase_)] +=
+            std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed)
+                .count();
+        start_ = {};
+    }
+
+    PhaseScope(const PhaseScope&) = delete;
+    PhaseScope& operator=(const PhaseScope&) = delete;
+
+private:
+    Phase phase_;
+    Clock::time_point start_{};
+};
 
 class SampleCycle {
 public:
