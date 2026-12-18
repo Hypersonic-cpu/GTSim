@@ -419,14 +419,13 @@ def run_streaming_interface(
     )
     worker_cpu_seconds = (
         worker_usage.ru_utime
-        + worker_usage.ru_stime
         - children_before.ru_utime
-        - children_before.ru_stime
+        + (worker_usage.ru_stime - children_before.ru_stime)
     )
     cpp_cpu_seconds = cpp_usage.ru_utime + cpp_usage.ru_stime
     python_peak_rss_kib = int(python_after.ru_maxrss)
     cpp_peak_rss_kib = int(cpp_usage.ru_maxrss)
-    worker_peak_rss_kib = int(worker_usage.ru_maxrss) if worker_cpu_seconds else 0
+    worker_peak_rss_kib = int(worker_usage.ru_maxrss) if worker_cpu_seconds > 0 else 0
     outcome = {
         "version": "stream-v2",
         "batch": params.get("B"),

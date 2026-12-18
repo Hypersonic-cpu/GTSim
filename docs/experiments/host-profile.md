@@ -261,3 +261,54 @@ seconds. Four threads offer lower CPU cost for concurrent sweeps.
 Across the optimized-Python runs, the frontend stayed below 45 MiB
 peak RSS. The C++ runner was about 2.84 GiB for 5M and 3.00 GiB for
 4F1M. These RSS measurements are per process.
+
+## CTA template replay and parallel expansion
+
+CTA template replay is enabled by default. Regular grids with one
+outer iteration per CTA can reuse a template when the loop bounds,
+operation parameters, shapes and dependency rules match. Replay binds
+CTA-specific coordinates, checks shifted memory bounds and rebases the
+relative node and warp identifiers. Different shapes and unsupported
+control or address expressions use the regular expander.
+
+Set `GTSIM_CTA_WORKERS=2` to enable two Python expansion processes for
+large eligible kernels. The parent consumes CTA results in order and
+keeps at most one pending CTA task per worker. A CTA with more than
+16,384 instructions uses streamed serial expansion. Replay uses at most
+one template per kernel with the same instruction cap. With both
+options enabled, the producer chooses template replay when available
+and uses workers for eligible kernels that need regular expansion.
+
+Use `GTSIM_CTA_REUSE=0 GTSIM_CTA_WORKERS=1` for the reference path,
+`GTSIM_CTA_REUSE=1 GTSIM_CTA_WORKERS=1` for replay,
+`GTSIM_CTA_REUSE=0 GTSIM_CTA_WORKERS=2` for two workers, and
+`GTSIM_CTA_REUSE=1 GTSIM_CTA_WORKERS=2` for both. The result JSON
+reports the parent Python CPU time, worker CPU time and C++ CPU time
+separately. Peak RSS fields describe individual processes.
+
+The following runs use the same Layer 6 input and C++ binary from the
+placement sweep. Each placement ran all four modes sequentially on the
+same CPU affinity. The C++ thread limits were eight for all-HBM and four
+for 4F1M. Values are seconds. Speedup uses end-to-end wall time.
+
+| CTA expansion | All HBM E2E | Speedup | All HBM frontend wait | 4F1M E2E | Speedup | 4F1M frontend wait |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Reference | 117.84 | 1.00× | 83.38 | 187.94 | 1.00× | 83.27 |
+| Template replay | 47.60 | 2.48× | 13.85 | 143.69 | 1.31× | 13.35 |
+| Two workers | 79.03 | 1.49× | 44.59 | 157.79 | 1.19× | 44.30 |
+| Both enabled | 45.43 | 2.59× | 12.62 | 119.56 | 1.57× | 13.55 |
+
+Replay covered 16 of the 32 launches in the all-HBM stream. With replay
+disabled, seven launches used the worker pool. The combined configuration
+selected replay for the expensive GEMMs, and the worker pool produced no
+additional speedup for this input. The small differences between the
+replay and combined runs reflect host wall-time variation. In 4F1M,
+the timed C++ simulation loop took 115.49 s with replay and 91.78 s
+with both options enabled, while frontend wait was about 13 s in both.
+
+The 32 instruction streams matched the reference byte for byte, and
+the full timing payload and memory traffic matched across all four
+modes for each placement. Two workers used about 44–46 MiB peak RSS per
+largest worker, with about 60–63 MiB for the parent. The replay parent
+stayed below 55 MiB. The C++ runner stayed near 2.84 GiB for all-HBM
+and 3.00 GiB for 4F1M.
