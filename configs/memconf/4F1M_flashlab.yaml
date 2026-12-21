@@ -11,7 +11,6 @@ hbf:
   backend: flashlab
   address_mapping_policy: megapage_round_robin
   prefetch_hyperpage_order: true
-  eventlab_fragments_per_channel: 256
   read_bw_GBps: 3072
   write_bw_GBps: 167.77216
   read_latency_cycles: 7920

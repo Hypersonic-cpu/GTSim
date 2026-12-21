@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 WORKLOADS=('gemm512','gemm1024','gemm2048','qwen30b','qwen235b')
-MODES=(('hbm',0),*((b,p) for b in ('hbfine','eventlab','flashlab') for p in (0,1)))
+MODES=(('hbm',0),*((b,p) for b in ('hbfine','flashlab') for p in (0,1)))
 
 
 def main():
@@ -75,13 +75,13 @@ def main():
         writer=csv.DictWriter(output,keys);writer.writeheader();writer.writerows(rows)
     (args.directory/'incomplete.json').write_text(json.dumps(missing,indent=2)+'\n')
     if missing:
-        print(f'{len(rows)}/35 completed; see incomplete.json')
+        print(f'{len(rows)}/{len(WORKLOADS) * len(MODES)} completed; see incomplete.json')
         return 1
-    columns=(('hbm',0),('hbfine',1),('eventlab',1),('flashlab',1),
-             ('hbm',0),('hbfine',0),('eventlab',0),('flashlab',0))
+    columns=(('hbm',0),('hbfine',1),('flashlab',1),
+             ('hbm',0),('hbfine',0),('flashlab',0))
     lines=[f'GPU cycles; streaming={args.expect_streaming}. FullHBM is the same shared control in both groups.',
-           '', '| Workload | Pf: FullHBM | HBFine | EventLab | FlashLab | No Pf: FullHBM | HBFine | EventLab | FlashLab |',
-           '|---|---:|---:|---:|---:|---:|---:|---:|---:|']
+           '', '| Workload | Pf: FullHBM | HBFine | FlashLab | No Pf: FullHBM | HBFine | FlashLab |',
+           '|---|---:|---:|---:|---:|---:|---:|']
     for workload in WORKLOADS:
         lines.append('| '+workload+' | '+' | '.join((f'{results[workload,b,p]:,}' if results[workload,b,p] is not None else 'Infeasible') for b,p in columns)+' |')
     text='\n'.join(lines)+'\n'

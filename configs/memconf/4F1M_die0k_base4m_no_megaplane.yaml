@@ -12,7 +12,6 @@ hbf:
   backend: hbfine
   address_mapping_policy: megapage_round_robin
   prefetch_hyperpage_order: true
-  eventlab_fragments_per_channel: 256
   prefetch_engine:
     enabled: true
     queue_capacity: 65536

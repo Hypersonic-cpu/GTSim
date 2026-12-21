@@ -17,7 +17,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKLOADS = ('gemm512', 'gemm1024', 'gemm2048', 'qwen30b', 'qwen235b')
-MODES = (('hbm', False), *((b, p) for b in ('hbfine', 'eventlab', 'flashlab') for p in (False, True)))
+MODES = (('hbm', False), *((b, p) for b in ('hbfine', 'flashlab') for p in (False, True)))
 
 
 def digest(path):
@@ -53,7 +53,7 @@ def run_case(out, workload, backend, prefetch, streaming=True, base_die_sram_mib
         config = config.replace('backend: hbfine', f'backend: {backend}')
         config = config.replace('base_die_sram_bytes_per_stack: 2097152',
                                 f'base_die_sram_bytes_per_stack: {base_die_sram_mib*1024*1024}')
-        if backend in ('eventlab', 'flashlab'):
+        if backend == 'flashlab':
             # Native transport owns offchip timing; avoid counting it twice.
             config = config.replace('bandwidth_GBps: 6144\n    latency_cycles: 10',
                                     'bandwidth_GBps: 1000000000000\n    latency_cycles: 0')
@@ -92,8 +92,8 @@ def main():
     parser.add_argument('--prefetch-only', action='store_true')
     parser.add_argument('--base-die-sram-mib',type=int,default=2)
     parser.add_argument('--workloads', nargs='+', choices=WORKLOADS, default=WORKLOADS)
-    parser.add_argument('--backends', nargs='+', choices=('hbm','hbfine','eventlab','flashlab'),
-                        default=('hbm','hbfine','eventlab','flashlab'))
+    parser.add_argument('--backends', nargs='+', choices=('hbm','hbfine','flashlab'),
+                        default=('hbm','hbfine','flashlab'))
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error('--jobs must be positive')

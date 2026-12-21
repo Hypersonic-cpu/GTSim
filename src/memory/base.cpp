@@ -6,8 +6,6 @@ namespace GTSim {
 std::unique_ptr<MemoryBackend> make_hbfine_backend(const HBFConfig&, double,
                                                    std::uint64_t);
 
-std::unique_ptr<MemoryBackend> make_eventlab_backend(const HBFConfig&, double,
-                                                     std::uint64_t);
 std::unique_ptr<MemoryBackend> make_flashlab_backend(const HBFConfig&, double,
                                                      std::uint64_t);
 
@@ -52,9 +50,6 @@ TensorPlacement make_tensor_placement(const MemorySystemConfig& config,
 std::unique_ptr<MemoryBackend> make_hbf_backend(const HBFConfig& config,
                                                 double frequency,
                                                 std::uint64_t base) {
-    if (config.backend == HBFBackend::EventLab)
-        return make_sram_backend(make_eventlab_backend(config, frequency, base),
-                                 config, base);
     if (config.backend == HBFBackend::FlashLab) {
         auto flashlab = make_flashlab_backend(config, frequency, base);
         if (config.flashlab_online_read.enabled) return flashlab;

@@ -15,7 +15,7 @@ namespace GTSim {
 enum class MemoryTopology { FullHBM, FullHBF, CoLocated, Cascaded };
 enum class HBMBackend { Naive, Ramulator2 };
 enum class TensorPlacementProfile { AllHBM, GEMMBInHBF, FA3QInHBF };
-enum class HBFBackend { Naive, HBFine, EventLab, FlashLab };
+enum class HBFBackend { Naive, HBFine, FlashLab };
 using HBFGeometryProfile = hbfine::GeometryProfile;
 using HBFControllerConfig = hbfine::Config;
 
@@ -85,7 +85,6 @@ struct HBFConfig {
     std::string address_mapping_policy{"megapage_round_robin"};
     bool align_tensors_to_command_group{true};
     bool prefetch_hyperpage_order{false};
-    std::size_t eventlab_fragments_per_channel{0};
 };
 
 struct D2DLinkConfig {

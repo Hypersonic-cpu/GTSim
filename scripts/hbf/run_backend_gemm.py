@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run only the four native C++ backend GEMM comparisons, retaining evidence."""
+"""Run only the three native C++ backend GEMM comparisons, retaining evidence."""
 import argparse
 import concurrent.futures
 import csv
@@ -13,14 +13,14 @@ import time
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--build-dir', default='build')
-    parser.add_argument('--backend', choices=('baseline', 'hbfine', 'eventlab', 'flashlab'))
+    parser.add_argument('--backend', choices=('baseline', 'hbfine', 'flashlab'))
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     out = root / 'validation/results/1112-hbf-backend-gemm'
     for directory in ('configs', 'logs'):
         (out / directory).mkdir(parents=True, exist_ok=True)
     cases = {'baseline': '0F5M_channels', 'hbfine': '4F1M_hbfine',
-             'eventlab': '4F1M_eventlab', 'flashlab': '4F1M_flashlab'}
+             'flashlab': '4F1M_flashlab'}
     architecture = root / 'configs/v0.1.0/h100-sxm.yaml'
     (out / 'configs/h100-sxm.yaml').write_text(architecture.read_text())
 
@@ -81,10 +81,6 @@ def main():
     notes = '''
 All runs use H100, M=128/N=256/K=64; A/C (including PartialC) stay in HBM.
 HBM uses the same channelized naive implementation, scaled by stack count.
-EventLab uses four sessions with 4 KiB stack striping, sixteen channels per stack,
-32 banks/channel, 4 us sense and 75 us program. Legal setup writes are drained;
-setup_ps and setup_bytes are separate from measured GPU traffic. No statistics sink
-or fault callback is installed. Sessions retain native online backpressure.
 FlashLab uses HbfStatic reserved blocks and RawPhysical mapping, avoiding host HBM
 metadata and GC. Empty frontier batches preserve arrival times; completion receipts
 are held until the GPU reaches their timestamps. A contract probe compares grouped
@@ -93,12 +89,10 @@ native scheduler policy. FlashLab limits planes/die to 16; it uses 16 instead of
 with doubled blocks/plane to preserve capacity. Read-buffer coalescing is enabled;
 read MSHRs and ingress tags retain their disabled defaults. It retains native ECC,
 TSV and HBIO costs.
-For EventLab/FlashLab the GTSim HBF link is configured as zero latency, effectively
+For FlashLab the GTSim HBF link is configured as zero latency, effectively
 unlimited bandwidth, since the native backend owns external interface service.
 HBFine retains its historical GTSim D2D configuration and internal service law.
-Interface grades are not exactly equivalent (EventLab Grade2 94 GB/s/channel;
-FlashLab native Grade2 96 GB/s/channel); results are comparisons of these models, not calibrated
-performance equivalence. HBFine models preload as initial state; FlashLab installs
+ HBFine models preload as initial state; FlashLab installs
 static blocks on construction. Neither generates setup workload IO.
 N/A denotes unavailable metrics. CPU wall time includes construction/preload;
 GPU cycles and HBF read/write traffic exclude setup. Third-party source and SHAs
