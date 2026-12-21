@@ -76,25 +76,56 @@ int main() {
             8, "weights", {64, 64}, {64, 1}, DataType::BF16, MemoryTier::HBF,
             true, true, TileMajorLayout{64, 32, 64});
         const auto base = weights.global_base_address;
-        L2Cache page_cache(8192, 128, 2, 256, 0, 16, false, tensors, 4);
-        require(page_cache.prefetch_hbf_page(8, base), "prefetch must be admitted");
+        MemorySystemConfig page_config;
+        page_config.topology = MemoryTopology::FullHBF;
+        page_config.hbf.page_reads = true;
+        page_config.hbf.stride_prefetch = true;
+        page_config.hbf.read_latency_cycles = 5;
+        page_config.hbf.read_bw_GBps = 4096;
+        page_config.gpu_to_hbf = {4096, 0, 8};
+        MemorySystem page_memory(8192, 128, 2, 256, 0, 16, false, page_config,
+                                 1000.0, tensors, 1);
+        auto& page_cache = *page_memory.l2();
+        require(page_memory.prefetch_hbf_page(base, 0), "prefetch must be admitted");
         require(page_cache.enqueue_transaction_key(12, {8, 128, base + 128}, false),
                 "HBF demand must be admitted");
-        require(page_cache.step(0).empty(), "a pending page cannot complete demand");
-        const auto page_requests = page_cache.take_backend_requests();
-        require(page_requests.size() == 1 && page_requests[0].size_bytes == 4096 &&
-                page_requests[0].global_addr == base, "demand and prefetch must merge by page");
-        page_cache.handle_response({page_requests[0].request_id, base, MemoryTier::HBF,
-                                    true, 4096}, 1);
-        for (int cycle = 1; cycle < 18; ++cycle)
-            require(page_cache.step(cycle).empty(), "waiter must wait for full L2 fill");
-        require(page_cache.step(18) == std::vector<int>{12}, "page fill must wake its waiter");
-        require(page_cache.resident_line_count() == 32, "the entire page must occupy L2");
         require(page_cache.enqueue_transaction_key(13, {8, 3968, base + 3968}, false),
-                "an untouched line in the filled page must be accessible");
-        page_cache.step(19);
-        require(page_cache.step(21) == std::vector<int>{13} &&
-                page_cache.take_backend_requests().empty(), "the untouched line must hit");
+                "second HBF demand must be admitted");
+        completed.clear();
+        for (int cycle = 0; cycle < 48 && completed.size() < 2; ++cycle) {
+            auto ready = page_memory.step(cycle);
+            completed.insert(completed.end(), ready.begin(), ready.end());
+        }
+        require(completed == std::vector<int>({12, 13}), "the page must satisfy both demands");
+        require(page_cache.resident_line_count() == 32, "the entire page must occupy L2");
+        require(page_memory.statistics(48).hbf.read_bytes == 4096 &&
+                    page_memory.hbf_page_counters().prefetches == 1 &&
+                    page_cache.read_counters().hit_bytes == 128,
+                "the controller must merge the first demand and prefetch, then fill L2");
+
+        require(page_cache.enqueue_transaction_key(14, {8, 4096, base + 4096}, false),
+                "an unprefetched page demand must enqueue");
+        completed.clear();
+        for (int cycle = 48; cycle < 96 && completed.empty(); ++cycle)
+            completed = page_memory.step(cycle);
+        require(completed == std::vector<int>{14} &&
+                    page_memory.hbf_page_counters().requests == 2 &&
+                    page_memory.hbf_page_counters().prefetches == 1,
+                "an unprefetched demand must allocate its own controller page entry");
+
+        L2Cache limited(4096, 128, 0, 256, 128, 8, false, tensors, 1);
+        require(limited.enqueue_transaction_key(20, {7, 0, tensor.global_base_address}, false),
+                "first limited miss must enqueue");
+        require(limited.enqueue_transaction_key(21, {7, 128, tensor.global_base_address + 128}, false),
+                "second limited miss must enqueue");
+        limited.step(0);
+        auto first_miss = limited.take_backend_requests();
+        require(first_miss.size() == 1, "regular MSHR capacity must limit misses");
+        limited.handle_response({first_miss[0].request_id, first_miss[0].global_addr,
+                                 MemoryTier::HBF, true, 128}, 1);
+        limited.step(1);
+        require(limited.take_backend_requests().size() == 1,
+                "waiting miss must proceed after MSHR release");
 
         std::cout << "Global memory address tests passed\n";
         return 0;

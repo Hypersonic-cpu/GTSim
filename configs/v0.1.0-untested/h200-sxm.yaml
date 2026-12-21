@@ -9,6 +9,7 @@ desc:
 sm_count: 132
 core_frequency_mhz: 2000
 l2_cache_size_bytes: 52428800
+l2_mshr_entries: 30720
 l2:
   bandwidth_bytes_per_cycle: 4300
   latency_cycles: 270

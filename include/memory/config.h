@@ -86,8 +86,8 @@ struct HBFConfig {
     std::string address_mapping_policy{"megapage_round_robin"};
     bool align_tensors_to_command_group{true};
     bool prefetch_hyperpage_order{false};
-    int l2_page_mshrs{};
-    bool l2_stride_prefetch{};
+    bool page_reads{};
+    bool stride_prefetch{};
 };
 
 struct D2DLinkConfig {
@@ -128,9 +128,8 @@ inline const char* memory_topology_name(MemoryTopology topology) {
 inline void validate_memory_system_config(const MemorySystemConfig& config,
                                           double core_frequency_mhz = 0) {
     config.address_layout.validate();
-    if (config.hbf.l2_page_mshrs < 0 ||
-        (config.hbf.l2_stride_prefetch && !config.hbf.l2_page_mshrs))
-        throw std::invalid_argument("invalid HBF L2 miss configuration");
+    if (config.hbf.stride_prefetch && !config.hbf.page_reads)
+        throw std::invalid_argument("HBF stride prefetch requires page reads");
     const auto valid_bandwidth = [](double value) {
         return std::isfinite(value) && value > 0.0;
     };

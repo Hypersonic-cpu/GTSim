@@ -24,8 +24,8 @@ d2dlink:
     latency_cycles: 10
 hbf:
   backend: flashlab
-  l2_page_mshrs: 2048
-  l2_stride_prefetch: true
+  page_reads: true
+  stride_prefetch: true
   address_mapping_policy: megapage_round_robin
   align_tensors_to_command_group: false
   queue_capacity: 65536

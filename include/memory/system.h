@@ -111,7 +111,8 @@ public:
                  int hit_latency_cycles, int l2_bandwidth_bytes_per_cycle,
                  int l2_write_bandwidth_bytes_per_cycle, int l2_queue_depth,
                  bool bypass_cache, const MemorySystemConfig& memory_config,
-                 double core_frequency_mhz, const TensorRegistry& tensors);
+                 double core_frequency_mhz, const TensorRegistry& tensors,
+                 int l2_mshr_entries = 0);
 
     void set_hbf_read_context(std::uint64_t epoch, std::uint64_t scope,
                               std::optional<HBFReadLookahead> lookahead) {
@@ -120,6 +121,20 @@ public:
 
     L2Cache* l2() const {
         return l2_.get();
+    }
+
+    struct HBFPageCounters {
+        std::uint64_t requests{}, fill_bytes{}, prefetches{};
+    };
+
+    bool prefetch_hbf_page(std::uint64_t address, int current_cycle);
+
+    void set_hbf_page_demand_observer(std::function<void(int, int)> observer) {
+        hbf_page_demand_observer_ = std::move(observer);
+    }
+
+    HBFPageCounters hbf_page_counters() const {
+        return hbf_page_counters_;
     }
 
     std::vector<int> step(int current_cycle) {
@@ -155,6 +170,8 @@ public:
         launch_pending_responses(current_cycle);
         advance_cascaded_return(current_cycle);
         advance_gpu_return_links(current_cycle);
+        if (!pending_hbf_page_demands_.empty())
+            retry_hbf_page_demands(current_cycle);
 
         // A response can evict a dirty L2 line. Start its writeback on the
         // appropriate route in this same cycle, as the integrated model did.
@@ -366,6 +383,29 @@ public:
     }
 
 private:
+    static constexpr int hbf_page_bytes = 4096;
+    static constexpr std::size_t hbf_page_mshr_capacity = 8192;
+    static constexpr std::uint64_t hbf_page_request_id_base = std::uint64_t{1} << 62;
+
+    struct HBFPageMiss {
+        std::vector<MemRequest> demands;
+    };
+
+    std::map<std::uint64_t, std::uint64_t> hbf_page_ranges_;
+    std::unordered_map<std::uint64_t, HBFPageMiss> hbf_page_mshrs_;
+    std::deque<MemRequest> pending_hbf_page_demands_;
+    std::uint64_t next_hbf_page_request_id_{hbf_page_request_id_base};
+    HBFPageCounters hbf_page_counters_;
+    std::function<void(int, int)> hbf_page_demand_observer_;
+    std::vector<int> hbf_page_demand_nodes_;
+
+    bool can_read_hbf_page(std::uint64_t address) const;
+    bool admit_hbf_page_demand(const MemRequest& request, int current_cycle);
+    void issue_hbf_page(std::uint64_t address, const MemRequest* demand,
+                        int current_cycle);
+    void retry_hbf_page_demands(int current_cycle);
+    void complete_hbf_page(const MemResponse& response, int current_cycle);
+
     struct RequestRoute {
         MemoryTier tier;
         int start_cycle;
@@ -543,9 +583,23 @@ private:
     }
 
     void collect_l2_requests(int current_cycle) {
+        hbf_page_demand_nodes_.clear();
         for (const auto& request : l2_->take_backend_requests()) {
-            route_request(request, current_cycle);
+            if (!hbf_page_ranges_.empty() && request.tier == MemoryTier::HBF &&
+                request.operation == MemoryOperation::Read &&
+                can_read_hbf_page(request.global_addr / hbf_page_bytes * hbf_page_bytes)) {
+                if (!admit_hbf_page_demand(request, current_cycle))
+                    pending_hbf_page_demands_.push_back(request);
+                const auto node = request.routing.consumer_node;
+                if (hbf_page_demand_observer_ && node >= 0 &&
+                    (hbf_page_demand_nodes_.empty() || hbf_page_demand_nodes_.back() != node))
+                    hbf_page_demand_nodes_.push_back(node);
+            } else {
+                route_request(request, current_cycle);
+            }
         }
+        for (const auto node : hbf_page_demand_nodes_)
+            hbf_page_demand_observer_(node, current_cycle);
     }
 
     static void launch_requests(D2DLink* link, std::deque<MemRequest>& pending,
@@ -729,7 +783,10 @@ private:
                 stats.total_latency_cycles += static_cast<std::uint64_t>(
                     std::max(0, current_cycle - route.start_cycle));
                 request_routes_.erase(response.request_id);
-                l2_->handle_response(response, current_cycle);
+                if (response.request_id >= hbf_page_request_id_base)
+                    complete_hbf_page(response, current_cycle);
+                else
+                    l2_->handle_response(response, current_cycle);
             }
         };
         switch (memory_config_.topology) {

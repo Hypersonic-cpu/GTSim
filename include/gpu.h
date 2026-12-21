@@ -73,7 +73,7 @@ public:
         int tmem_read_bandwidth_bytes_per_cycle, int tmem_write_latency_cycles,
         int tmem_write_bandwidth_bytes_per_cycle, int tmem_queue_depth,
         int startup_delay_cycles, int block_schedule_latency_cycles,
-        const TensorRegistry& tensors)
+        const TensorRegistry& tensors, int l2_mshr_entries = 0)
         : l2(nullptr),
           noc(nullptr),
           num_sms(num_streaming_multiprocessors) {
@@ -100,7 +100,7 @@ public:
             l2_cache_size_bytes, l2_line_size_bytes, l2_hit_latency,
             l2_bandwidth_bytes_per_cycle, l2_write_bandwidth_bytes_per_cycle,
             l2_queue_depth, l2_bypass_cache, memory_config, core_freq_mhz,
-            tensors);
+            tensors, l2_mshr_entries);
         l2 = memory_system->l2();
         node_id_to_sp = nullptr;
         node_id_to_sm = nullptr;

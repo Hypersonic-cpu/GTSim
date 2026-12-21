@@ -51,6 +51,7 @@ struct SimulatorConfig {
 
     // L2 cache configuration
     int l2_cache_size_bytes{40 * 1024 * 1024};
+    int l2_mshr_entries{0};
     int l2_line_size_bytes{128};
     int l2_hit_latency_cycles{300};
     int l2_bandwidth_bytes_per_cycle{1853};
@@ -308,7 +309,7 @@ private:
             config.tmem_write_latency_cycles,
             config.tmem_write_bandwidth_bytes_per_cycle,
             config.tmem_queue_depth, config.startup_delay_cycles,
-            config.block_schedule_latency_cycles, tensors);
+            config.block_schedule_latency_cycles, tensors, config.l2_mshr_entries);
 
         if (config.noc_enabled) {
             const int cluster_size = config.noc_sms_per_cluster;

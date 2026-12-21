@@ -68,8 +68,7 @@ def provision_prefetch_queues(profile):
     page_bytes = controller["page_bytes"]
     bus = min(hbf["read_bw_GBps"], profile["d2dlink"]["gpu_to_hbm"]["bandwidth_GBps"])
     pages = math.ceil(bus * controller["sense_latency_us"] * 1000 / page_bytes)
-    hbf["l2_page_mshrs"] = 1 << (math.ceil(2 * pages / 0.75) - 1).bit_length()
-    per_stack = math.ceil(hbf["l2_page_mshrs"] / controller["stacks"])
+    per_stack = math.ceil(2 * pages / controller["stacks"])
     online["mshrs_per_stack"] = 1 << (per_stack - 1).bit_length()
     online["pending_pages_per_channel"] = math.ceil(
         online["mshrs_per_stack"] / controller["host_channels_per_stack"]
@@ -104,7 +103,7 @@ def run(args, trial):
             argv.extend(("--tensor-layouts", str(sidecar)))
         profile = dict(args.hybrid_config)
         profile["hbf"] = dict(profile["hbf"])
-        profile["hbf"]["l2_stride_prefetch"] = prefetch
+        profile["hbf"]["stride_prefetch"] = prefetch
         if args.channel_interleave:
             profile["hbf"]["address_mapping_policy"] = "channel_interleaved"
         memory = folder / "memory.yaml"

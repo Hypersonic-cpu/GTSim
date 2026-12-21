@@ -671,6 +671,7 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
             launch_timing.start_cycle = simulator_->cycle;
             launch_timing.l2_lines_before = l2_->resident_line_count();
             const auto l2_before = l2_->read_counters();
+            const auto hbf_pages_before = memory_->hbf_page_counters();
             const auto links_before = link_bytes(*memory_, simulator_->cycle);
             const auto background_before = memory_->background_cycles();
             if (!ideal_launch) simulator_->attach_graph(*active_dag);
@@ -688,19 +689,18 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
                 };
             }
             std::optional<StridePrefetchSession> stride_prefetch;
-            if (config_.memory.hbf.l2_stride_prefetch && !ideal_launch) {
+            if (config_.memory.hbf.stride_prefetch && !ideal_launch) {
                 if (lookahead || panel)
-                    throw std::invalid_argument("L2 stride prefetch requires exclusive policy");
+                    throw std::invalid_argument("HBF stride prefetch requires exclusive policy");
                 stride_prefetch.emplace(*active_dag, registry_, *simulator_->simulated_gpu, config_);
-                simulator_->tma_issue_observer = [&](int node, int) {
-                    stride_prefetch->issue(node);
-                };
             }
             const bool terminal =
                 !ideal_launch && complete_at_last_node_ &&
                 stream_state_.completed_launches + 1 == launches_.size();
-            if (!ideal_launch &&
-                !simulator_->run_active_graph(max_cycles_, false, !terminal))
+            const bool finished = ideal_launch ||
+                simulator_->run_active_graph(max_cycles_, false, !terminal);
+            stride_prefetch.reset();
+            if (!finished)
                 throw std::runtime_error("kernel execution timeout");
             simulator_->node_completion_observer = {};
             simulator_->tma_issue_observer = {};
@@ -711,6 +711,7 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
             launch_timing.device_cycles =
                 launch_timing.device_complete_cycle - launch_timing.start_cycle;
             const auto l2_after = l2_->read_counters();
+            const auto hbf_pages_after = memory_->hbf_page_counters();
             launch_timing.l2_read_hit_bytes =
                 l2_after.hit_bytes - l2_before.hit_bytes;
             launch_timing.l2_read_merged_bytes =
@@ -718,11 +719,11 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
             launch_timing.l2_read_miss_bytes =
                 l2_after.miss_bytes - l2_before.miss_bytes;
             launch_timing.hbf_l2_page_requests =
-                l2_after.hbf_page_requests - l2_before.hbf_page_requests;
+                hbf_pages_after.requests - hbf_pages_before.requests;
             launch_timing.hbf_l2_fill_bytes =
-                l2_after.hbf_page_fill_bytes - l2_before.hbf_page_fill_bytes;
+                hbf_pages_after.fill_bytes - hbf_pages_before.fill_bytes;
             launch_timing.hbf_l2_prefetch_pages =
-                l2_after.hbf_prefetch_pages - l2_before.hbf_prefetch_pages;
+                hbf_pages_after.prefetches - hbf_pages_before.prefetches;
             measure_kernel(*active_dag, simulator_->config.num_sms,
                            launch_timing, registry_, measured_operations_,
                            measured_memory_operations_);

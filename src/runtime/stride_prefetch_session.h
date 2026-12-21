@@ -8,21 +8,17 @@ class StridePrefetchSession {
     static constexpr std::uint64_t page_bytes = 4096;
 
     struct Step {
-        int tensor, iteration, row, rows;
+        int iteration, row, rows;
         std::vector<std::uint64_t> pages;
         std::size_t stream_end{};
         std::size_t next_prefetch{};
-    };
-
-    struct Position {
-        std::size_t step{};
-        bool trigger{};
+        bool observed_demand{};
     };
 
     GPU& gpu_;
-    L2Cache& l2_;
+    MemorySystem& controller_;
     double target_pages_;
-    std::vector<Position> positions_;
+    std::vector<std::size_t> positions_;
     std::vector<Step> steps_;
 
     static void add_pages(Step& step, const TensorMetadata& tensor, const Tile& tile) {
@@ -67,11 +63,11 @@ class StridePrefetchSession {
 public:
     StridePrefetchSession(const DAG& graph, const TensorRegistry& tensors,
                           GPU& gpu, const SimulatorConfig& config)
-        : gpu_(gpu), l2_(*gpu.l2),
+        : gpu_(gpu), controller_(*gpu.memory_system),
           target_pages_(2 * std::min(config.memory.hbf.read_bw_GBps,
                                      config.memory.gpu_to_hbm.bandwidth_GBps) *
                         config.memory.hbf.controller.sense_latency_us * 1000 / page_bytes),
-          positions_(graph.nodes.size()) {
+          positions_(graph.nodes.size(), graph.nodes.size()) {
         std::map<std::pair<int, int>, std::vector<const DAGNode*>> loads;
         for (const auto* node : graph.nodes) {
             if (node->op_type != OpType::CP_DRAM2SRAM_TMA || node->pipeline_iteration < 0)
@@ -103,9 +99,9 @@ public:
                         (iteration != steps_.back().iteration + 1 ||
                          row != steps_.back().row + steps_.back().rows))
                         close();
-                    steps_.push_back({stream.second, iteration, row, height, {}});
-                    positions_[node->id] = {steps_.size() - 1, true};
+                    steps_.push_back({iteration, row, height, {}});
                 }
+                positions_[node->id] = steps_.size() - 1;
                 add_pages(steps_.back(), tensors.at(stream.second), node->tile);
             }
             close();
@@ -115,23 +111,35 @@ public:
             std::sort(pages.begin(), pages.end());
             pages.erase(std::unique(pages.begin(), pages.end()), pages.end());
         }
+        controller_.set_hbf_page_demand_observer(
+            [this](int node, int cycle) { issue(node, cycle); });
     }
 
-    void issue(int node) {
+    StridePrefetchSession(const StridePrefetchSession&) = delete;
+    StridePrefetchSession& operator=(const StridePrefetchSession&) = delete;
+
+    ~StridePrefetchSession() {
+        controller_.set_hbf_page_demand_observer({});
+    }
+
+private:
+    void issue(int node, int current_cycle) {
         const auto position = positions_.at(node);
-        if (!position.trigger) return;
-        const auto& demand = steps_[position.step];
+        if (position >= steps_.size()) return;
+        auto& demand = steps_[position];
+        if (demand.observed_demand) return;
+        demand.observed_demand = true;
         std::size_t active = 0;
         for (const auto* sm : gpu_.sms) active += sm->resident_tb_ids.size();
         const auto wave = std::max<std::size_t>(1, active * demand.pages.size());
-        const auto remaining = demand.stream_end - position.step - 1;
+        const auto remaining = demand.stream_end - position - 1;
         const auto depth = static_cast<std::size_t>(
             std::min<double>(remaining, target_pages_ / wave));
-        const auto first = position.step + 1;
-        for (auto i = first; i <= position.step + depth; ++i) {
+        const auto first = position + 1;
+        for (auto i = first; i <= position + depth; ++i) {
             auto& step = steps_[i];
             while (step.next_prefetch < step.pages.size()) {
-                if (!l2_.prefetch_hbf_page(step.tensor, step.pages[step.next_prefetch]))
+                if (!controller_.prefetch_hbf_page(step.pages[step.next_prefetch], current_cycle))
                     return;
                 ++step.next_prefetch;
             }
