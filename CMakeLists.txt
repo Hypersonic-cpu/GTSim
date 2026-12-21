@@ -26,6 +26,7 @@ add_library(gtsim_core STATIC
   src/memory/base.cpp
   src/memory/address.cpp
   src/memory/naive.cpp
+  src/memory/streaming_hbf.cpp
   src/memory/system.cpp
   src/memory/sram.cpp
   src/simulator.cpp

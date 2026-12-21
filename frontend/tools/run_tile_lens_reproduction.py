@@ -36,11 +36,11 @@ def workload(model, batch, operator):
         return program, "C", "B", k, n, ()
     if model == "llama":
         k, n = 8192, 28672
-        program.tensor("A", batch, k, external=True)
-        program.tensor("B", k, n, external=True)
-        program.tensor("C", batch, n)
+        program.tensor("A", batch, k, "fp16", external=True)
+        program.tensor("B", k, n, "fp16", external=True)
+        program.tensor("C", batch, n, "fp16")
         emit_gemm(program, "gemm", "A", "B", "C", batch, n, k, 132,
-                  GemmSchedule(64, 128, 64))
+                  GemmSchedule(64, 64, 64), dtype="fp16")
         return program, "C", "B", k, n, ()
     k, n, experts, topk = 2048, 1536, 128, 8
     random = Random(17)
@@ -76,9 +76,11 @@ def provision_prefetch_queues(profile):
     online["queue_bytes_per_stack"] = online["mshrs_per_stack"] * page_bytes
 
 def run(args, trial):
-    model, batch, operator, layout, prefetch = trial
+    model, batch, operator, layout, prefetch, *controls = trial
+    control = controls[0] if controls else None
     prefix = model if operator is None else f"{model}-{operator}"
-    folder = args.out / f"{prefix}-b{batch}-{layout}-prefetch{int(prefetch)}"
+    folder = args.out / (f"{prefix}-b{batch}-{layout}-prefetch{int(prefetch)}"
+                         if control is None else control)
     folder.mkdir(parents=True, exist_ok=True)
     program, output, weight, k, n, geometry = workload(model, batch, operator)
     source = folder / "gemm.progir"
@@ -104,6 +106,14 @@ def run(args, trial):
         profile = dict(args.hybrid_config)
         profile["hbf"] = dict(profile["hbf"])
         profile["hbf"]["stride_prefetch"] = prefetch
+        if control in {"E1", "E2", "E3"}:
+            profile["hbf"]["backend"] = "streaming"
+            profile["hbf"]["streaming_internal_GBps_per_stack"] = 2048
+            profile["hbf"]["flashlab_online_read"] = {"enabled": False}
+        if control in {"E1", "E2", "E6"}:
+            profile["hbf"]["oracle_prefetch"] = True
+        if control == "E1":
+            profile["hbf"]["retain_prefetched_pages"] = True
         if args.channel_interleave:
             profile["hbf"]["address_mapping_policy"] = "channel_interleaved"
         memory = folder / "memory.yaml"
@@ -128,6 +138,11 @@ def run(args, trial):
                   l2_hbf_pages=kernel["hbf_l2_page_requests"],
                   l2_prefetch_pages=kernel["hbf_l2_prefetch_pages"],
                   l2_fill_bytes=kernel["hbf_l2_fill_bytes"])
+    if control is not None:
+        result.update(experiment=control,
+                      amplification=hbf.get("read_bytes", 0) / weight_bytes,
+                      hbf_bus_utilization=hbf.get("read_bytes", 0) * 2 / (cycles * 4915.2),
+                      page_activity=kernel.get("hbf_page_activity", {}))
     print(json.dumps(result), flush=True)
     return result
 
@@ -145,6 +160,7 @@ def main():
     parser.add_argument("--hybrid-profile", type=Path, default=HYBRID)
     parser.add_argument("--channel-interleave", action="store_true")
     parser.add_argument("--bdp-queues", action="store_true")
+    parser.add_argument("--llama-b64-matrix", action="store_true")
     parser.add_argument("--jobs", type=int, default=6)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--frontend-workers", type=int, default=4)
@@ -162,6 +178,18 @@ def main():
         for layout in args.layouts
         for prefetch in ((False,) if layout == "hbm" else (False, True))
     ]
+    if args.llama_b64_matrix:
+        cases = [
+            ("llama", 64, None, layout, stride, control)
+            for control, layout, stride in (
+                ("E0", "hbm", False),
+                ("E1", "tile", False),
+                ("E2", "tile", False),
+                ("E3", "tile", True),
+                ("E5", "tile", True),
+                ("E6", "tile", False),
+            )
+        ]
     with ThreadPoolExecutor(args.jobs) as workers:
         results = list(workers.map(lambda trial: run(args, trial), cases))
     baseline = {(r["model"], r["batch"], r["operator"]): r["cycles"] for r in results if r["layout"] == "hbm"}

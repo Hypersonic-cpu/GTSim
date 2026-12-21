@@ -1,0 +1,148 @@
+--- a/src/host/static_read_controller.hpp
++++ b/src/host/static_read_controller.hpp
+@@ -58,6 +58,7 @@
+         for (auto& stack : stacks_) {
+             stack.planes.resize(planes_per_stack());
+             stack.channels.resize(config_.channels);
++            stack.demand_ready.resize(config_.channels);
+             stack.lines.resize(sets_ * config_.associativity);
+         }
+     }
+@@ -83,7 +84,8 @@
+ 
+     bool submit(std::uint64_t id, std::uint64_t address, std::uint64_t size,
+                 bool cacheable, double at_ns,
+-                const std::function<std::uint64_t(std::uint64_t)>& map_page = {}) {
++                const std::function<std::uint64_t(std::uint64_t)>& map_page = {},
++                bool speculative = false) {
+         if (!size || size > std::numeric_limits<std::uint64_t>::max() - address ||
+             parents_.contains(id))
+             throw std::invalid_argument("invalid online HBF read");
+@@ -160,14 +162,14 @@
+             else ++stats.noncacheable;
+             stack.pending.emplace(f.page, Pending{
+                 .sequence = sequence_++, .scope = scope_,
+-                .arrival = at_ns, .cacheable = cacheable,
++                .arrival = at_ns, .cacheable = cacheable, .speculative = speculative,
+                 .channel = channel_id(f.plane), .consumers = {c},
+             });
+             auto& channel = stack.channels[channel_id(f.plane)];
+             ++channel.outstanding;
+             stats.channel_high_water = std::max<std::uint64_t>(
+                 stats.channel_high_water, channel.outstanding);
+-            stack.planes[f.plane].pages.push_back(f.page);
++            enqueue_page(stack, f.plane, f.page);
+             stack.active.insert(f.plane);
+             stats.mshr_high_water = std::max<std::uint64_t>(stats.mshr_high_water,
+                                                            stack.pending.size());
+@@ -176,6 +178,28 @@
+         return true;
+     }
+ 
++    std::size_t read_channel(std::uint64_t page) const {
++        const auto loc = media_.hbf_static_location(page * page_bytes);
++        const auto plane = loc.channel * config_.planes_per_die + loc.plane;
++        return loc.stack * config_.channels + channel_id(plane);
++    }
++
++    void promote(std::uint64_t page) {
++        const auto loc = media_.hbf_static_location(page * page_bytes);
++        auto& stack = stacks_.at(loc.stack);
++        const auto pending = stack.pending.find(page);
++        if (pending == stack.pending.end() || !pending->second.speculative) return;
++        pending->second.speculative = false;
++        const auto plane = loc.channel * config_.planes_per_die + loc.plane;
++        auto& pages = stack.planes[plane].pages;
++        const auto queued = std::find(pages.begin(), pages.end(), page);
++        if (queued == pages.end()) return;
++        --stack.speculative_queued;
++        pages.erase(queued);
++        enqueue_page(stack, plane, page);
++        wake_ = std::min(wake_, frontier_);
++    }
++
+     std::vector<Response> step(double now_ns) {
+         advance(now_ns, true);
+         return std::exchange(completed_, {});
+@@ -213,6 +237,7 @@
+         double arrival;
+         bool cacheable;
+         bool prefetched{};
++        bool speculative{};
+         unsigned channel;
+         std::vector<Consumer> consumers;
+     };
+@@ -234,6 +259,8 @@
+         std::vector<Channel> channels;
+         std::vector<Plane> planes;
+         std::set<unsigned> active;
++        std::vector<double> demand_ready;
++        std::size_t speculative_queued{};
+     };
+     enum class Kind { Decoded, Filled, TransferReady, Response };
+     struct Event {
+@@ -378,16 +405,43 @@
+         double at = never;
+     };
+ 
++    void enqueue_page(Stack& stack, unsigned plane, std::uint64_t page) {
++        auto& pages = stack.planes[plane].pages;
++        if (stack.pending.at(page).speculative) {
++            ++stack.speculative_queued;
++            pages.push_back(page);
++        } else {
++            const auto first_prefetch = std::find_if(pages.begin(), pages.end(), [&](auto queued) {
++                return stack.pending.at(queued).speculative;
++            });
++            pages.insert(first_prefetch, page);
++        }
++    }
++
+     Choice next_plane(Stack& s, double now) {
+         Choice best;
+         std::uint64_t oldest = invalid_page;
+         std::size_t deepest = 0;
++        if (s.speculative_queued) {
++            std::fill(s.demand_ready.begin(), s.demand_ready.end(), never);
++            for (auto plane_id : s.active) {
++                const auto& plane = s.planes[plane_id];
++                const auto& page = s.pending.at(plane.pages.front());
++                if (page.speculative) continue;
++                const auto channel = channel_id(plane_id);
++                auto& ready = s.demand_ready[channel];
++                ready = std::min(ready, std::max({now, plane.ready,
++                    s.channels[channel].command_ready, page.arrival}));
++            }
++        }
+         for (auto plane_id : s.active) {
+             const auto& plane = s.planes[plane_id];
+-            auto& ch = s.channels[channel_id(plane_id)];
+-            const auto time = std::max({now, plane.ready, ch.command_ready,
+-                                        s.pending.at(plane.pages.front()).arrival});
+-            const auto seq = s.pending.at(plane.pages.front()).sequence;
++            const auto channel = channel_id(plane_id);
++            const auto& page = s.pending.at(plane.pages.front());
++            const auto time = std::max({now, plane.ready, s.channels[channel].command_ready,
++                                        page.arrival});
++            if (page.speculative && s.demand_ready[channel] <= time) continue;
++            const auto seq = page.sequence;
+             const bool prefer_fifo = !config_.ready_plane && seq < oldest;
+             const bool prefer_ready = config_.ready_plane &&
+                 (time < best.at || (time == best.at &&
+@@ -414,6 +468,7 @@
+         auto& plane = s.planes[plane_id];
+         const auto page = plane.pages.front();
+         plane.pages.pop_front();
++        if (s.pending.at(page).speculative) --s.speculative_queued;
+         if (plane.pages.empty()) s.active.erase(plane_id);
+         issue_page(stack_id, plane_id, page, at);
+     }
+@@ -425,7 +480,7 @@
+         const auto& p = s.pending.at(page);
+         const auto sense = media_.stream_static_sense(page, at);
+         plane.ready = sense.array_finish_ns;
+-        if (p.prefetched) ++s.stats.prefetch_senses;
++        if (p.prefetched || p.speculative) ++s.stats.prefetch_senses;
+         else s.demand_until = std::max(s.demand_until, plane.ready);
+         ch.command_ready = at + config_.command_interval_ns;
+         auto& stats = s.stats;

@@ -267,7 +267,7 @@ public:
                 };
             }
             if (!online_->submit(r.request_id, r.global_addr - base_,
-                                 r.size_bytes, cacheable, at, map_page)) {
+                                 r.size_bytes, cacheable, at, map_page, r.speculative)) {
                 ++stats_.admission_retries;
                 return false;
             }
@@ -281,6 +281,25 @@ public:
         ++stats_.accepted_requests;
         return true;
     }
+    std::size_t read_channel(std::uint64_t address) override {
+        if (!online_config_.enabled) return 0;
+        initialize();
+        return online_->read_channel(mapped_read_page(address));
+    }
+
+    void promote_read(std::uint64_t address) override {
+        if (online_) online_->promote(mapped_read_page(address));
+    }
+
+    std::uint64_t mapped_read_page(std::uint64_t address) const {
+        const auto page = (address - base_) / native_config_.hbf.device.page_size_bytes;
+        if (channel_interleaved_) return channel_page(page);
+        const auto* region = static_region(address);
+        if (region && region->role == IndexKey && address_group_planes_)
+            return map_index_page(page, *region);
+        return page;
+    }
+
     std::vector<MemResponse> step(int now) override {
         if (online_ && (online_->pending() || online_->pending_prefetches())) {
             const auto at = clock_.first_edge_at_or_after(now) / 1000.0;

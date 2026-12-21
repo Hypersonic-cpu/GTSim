@@ -98,9 +98,12 @@ int main() {
         }
         require(completed == std::vector<int>({12, 13}), "the page must satisfy both demands");
         require(page_cache.resident_line_count() == 32, "the entire page must occupy L2");
+        require(page_cache.hbf_residency_counters().unique_demand == 1,
+                "two line misses must consume a single page demand entry");
         require(page_memory.statistics(48).hbf.read_bytes == 4096 &&
                     page_memory.hbf_page_counters().prefetches == 1 &&
-                    page_cache.read_counters().hit_bytes == 128,
+                    page_memory.hbf_page_counters().promotions == 1 &&
+                    page_cache.read_counters().merged_bytes == 128,
                 "the controller must merge the first demand and prefetch, then fill L2");
 
         require(page_cache.enqueue_transaction_key(14, {8, 4096, base + 4096}, false),

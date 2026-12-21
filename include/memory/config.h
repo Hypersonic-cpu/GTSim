@@ -15,7 +15,7 @@ namespace GTSim {
 enum class MemoryTopology { FullHBM, FullHBF, CoLocated, Cascaded };
 enum class HBMBackend { Naive, Ramulator2 };
 enum class TensorPlacementProfile { AllHBM, GEMMBInHBF, FA3QInHBF };
-enum class HBFBackend { Naive, HBFine, FlashLab };
+enum class HBFBackend { Naive, HBFine, FlashLab, Streaming };
 using HBFGeometryProfile = hbfine::GeometryProfile;
 using HBFControllerConfig = hbfine::Config;
 
@@ -88,6 +88,10 @@ struct HBFConfig {
     bool prefetch_hyperpage_order{false};
     bool page_reads{};
     bool stride_prefetch{};
+    bool oracle_prefetch{};
+    bool retain_prefetched_pages{};
+    int demand_page_mshrs{8192};
+    double streaming_internal_GBps_per_stack{};
 };
 
 struct D2DLinkConfig {
@@ -128,8 +132,12 @@ inline const char* memory_topology_name(MemoryTopology topology) {
 inline void validate_memory_system_config(const MemorySystemConfig& config,
                                           double core_frequency_mhz = 0) {
     config.address_layout.validate();
-    if (config.hbf.stride_prefetch && !config.hbf.page_reads)
-        throw std::invalid_argument("HBF stride prefetch requires page reads");
+    if ((config.hbf.stride_prefetch || config.hbf.oracle_prefetch) && !config.hbf.page_reads)
+        throw std::invalid_argument("HBF page prefetch requires page reads");
+    if ((config.hbf.stride_prefetch && config.hbf.oracle_prefetch) ||
+        (config.hbf.retain_prefetched_pages && !config.hbf.oracle_prefetch) ||
+        config.hbf.demand_page_mshrs <= 0)
+        throw std::invalid_argument("invalid HBF page prefetch configuration");
     const auto valid_bandwidth = [](double value) {
         return std::isfinite(value) && value > 0.0;
     };
@@ -221,6 +229,10 @@ inline void validate_memory_system_config(const MemorySystemConfig& config,
         throw std::invalid_argument(
             "HBF address stripe override requires HBFine or online FlashLab");
     }
+    if (config.hbf.backend == HBFBackend::Streaming &&
+        (!config.hbf.page_reads || !std::isfinite(config.hbf.streaming_internal_GBps_per_stack) ||
+         config.hbf.streaming_internal_GBps_per_stack <= 0))
+        throw std::invalid_argument("streaming HBF requires page reads and an internal bandwidth");
     if (config.hbf.backend != HBFBackend::Naive) {
         const auto& c = config.hbf.controller;
         if (!hbf_active)

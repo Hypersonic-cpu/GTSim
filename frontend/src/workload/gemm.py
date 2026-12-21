@@ -55,7 +55,7 @@ def load_schedules(path, architecture, memory):
     return schedules
 
 
-def emit_gemm(program, name, lhs, rhs, output, m, n, k, sms, schedule):
+def emit_gemm(program, name, lhs, rhs, output, m, n, k, sms, schedule, *, dtype="bf16"):
     shape = dict(M=m, N=n, K=k, NUM_SMS=sms)
     split = schedule.split_k
     target = output
@@ -65,10 +65,10 @@ def emit_gemm(program, name, lhs, rhs, output, m, n, k, sms, schedule):
     program.launch(
         name, "gemm_persistent", [lhs, rhs], [target], **shape,
         BM=schedule.bm, BN=schedule.bn, BK=schedule.bk, SPLIT_K=split,
-        INPUT_DTYPE='"bf16"', TASK_ORDER="[]",
+        INPUT_DTYPE=json.dumps(dtype), TASK_ORDER="[]",
     )
     if split > 1:
         program.launch(
             f"{name}_reduce", "gemm_split_reduce", [target], [output],
-            M=m, N=n, NUM_SMS=sms, SPLIT_K=split, OUTPUT_DTYPE='"bf16"',
+            M=m, N=n, NUM_SMS=sms, SPLIT_K=split, OUTPUT_DTYPE=json.dumps(dtype),
         )

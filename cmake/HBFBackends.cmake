@@ -12,6 +12,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/flashlab-sram.patch"
   "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/flashlab-megaplane.patch"
   "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/flashlab-online-static.patch"
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/flashlab-demand-priority.patch"
   "${CMAKE_CURRENT_SOURCE_DIR}/scripts/memory/prepare_native.py")
 execute_process(COMMAND "${Python3_EXECUTABLE}"
   "${CMAKE_CURRENT_SOURCE_DIR}/scripts/memory/prepare_native.py"
@@ -20,6 +21,7 @@ execute_process(COMMAND "${Python3_EXECUTABLE}"
   --patch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/flashlab-sram.patch"
   --patch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/flashlab-megaplane.patch"
   --patch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/flashlab-online-static.patch"
+  --patch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/flashlab-demand-priority.patch"
   COMMAND_ERROR_IS_FATAL ANY)
 
 ExternalProject_Add(flashlab_native

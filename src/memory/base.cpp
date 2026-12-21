@@ -9,6 +9,9 @@ std::unique_ptr<MemoryBackend> make_hbfine_backend(const HBFConfig&, double,
 std::unique_ptr<MemoryBackend> make_flashlab_backend(const HBFConfig&, double,
                                                      std::uint64_t);
 
+std::unique_ptr<MemoryBackend> make_streaming_hbf_backend(const HBFConfig&, double,
+                                                          std::uint64_t);
+
 TensorPlacement make_hbf_tensor_placement(const MemorySystemConfig&);
 
 void allocate_contiguous_tensor(TensorRegistry& registry,
@@ -55,6 +58,8 @@ std::unique_ptr<MemoryBackend> make_hbf_backend(const HBFConfig& config,
         if (config.flashlab_online_read.enabled) return flashlab;
         return make_sram_backend(std::move(flashlab), config, base);
     }
+    if (config.backend == HBFBackend::Streaming)
+        return make_streaming_hbf_backend(config, frequency, base);
     if (config.backend == HBFBackend::Naive)
         return std::make_unique<HBFModel>(config, frequency);
     if (config.backend == HBFBackend::HBFine)
