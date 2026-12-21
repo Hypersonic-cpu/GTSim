@@ -1,0 +1,24 @@
+name: H200 SXM
+source: NVIDIA H200 specifications and TileLens Table 1
+desc:
+  hbm_capacity_GB: 141
+  hbm_rated_bandwidth_GBps: 4800
+  cuda_cores_per_sm: 128
+  sfus_per_sm: 16
+  tensor_core_throughput_fmas_per_clk: 2048
+sm_count: 132
+core_frequency_mhz: 2000
+l2_cache_size_bytes: 52428800
+l2:
+  bandwidth_bytes_per_cycle: 4300
+  latency_cycles: 270
+sram:
+  bandwidth_bytes_per_cycle: 128
+  latency_cycles: 33
+tma:
+  issue_rate_bytes_per_cycle: 100
+  setup_latency_cycles: 100
+  command_issue_interval_cycles: 1
+scheduler:
+  startup_delay_cycles: 0
+  block_schedule_latency_cycles: 0

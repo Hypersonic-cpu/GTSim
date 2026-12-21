@@ -1,0 +1,21 @@
+topology: FullHBM
+hbm:
+  backend: naive
+  stacks: 6
+  channels_per_stack: 16
+  model_channels: true
+  capacity_bytes_per_stack: 23500001280
+  read_bw_GBps: 4915.2
+  write_max_bw_GBps: 2457.6
+  read_latency_cycles: 84
+  write_latency_cycles: 84
+address_layout:
+  enabled: true
+  hbm_base: 0
+  hbm_capacity_bytes: 141000007680
+  hbf_base: 141000007680
+  hbf_capacity_bytes: 0
+d2dlink:
+  gpu_to_hbm:
+    bandwidth_GBps: 4915.2
+    latency_cycles: 10

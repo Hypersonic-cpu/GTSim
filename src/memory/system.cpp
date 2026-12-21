@@ -13,7 +13,7 @@ MemorySystem::MemorySystem(int cache_size_bytes, int line_size_bytes,
       l2_(std::make_unique<L2Cache>(
           cache_size_bytes, line_size_bytes, hit_latency_cycles,
           l2_bandwidth_bytes_per_cycle, l2_write_bandwidth_bytes_per_cycle,
-          l2_queue_depth, bypass_cache, tensors)) {
+          l2_queue_depth, bypass_cache, tensors, memory_config.hbf.l2_page_mshrs)) {
     validate_memory_system_config(memory_config_);
     if (memory_config_.address_layout.enabled &&
         tensors_.address_layout() != memory_config_.address_layout) {

@@ -31,6 +31,11 @@ class TileLayoutTests(unittest.TestCase):
                     set(layout.pages(256, row, col, height, width)), expected
                 )
 
+    def test_padded_experts_keep_separate_memory_tiles(self):
+        layout = A.TileMajorLayout(64, 32, 80)
+        self.assertEqual(layout.storage_elements((160, 33)), 16384)
+        self.assertEqual(set(layout.pages(33, 79, 31, 2, 2)), {1, 3, 4, 6})
+
     def test_no_partial_expert_layout(self):
         with self.assertRaises(ValueError):
             A.TileMajorLayout(16, 128, 32).validate((48, 256))

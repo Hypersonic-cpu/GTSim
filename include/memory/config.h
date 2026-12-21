@@ -66,6 +66,7 @@ struct FlashLabOnlineReadConfig {
     double fast_memory_latency_ns{50};
     double fast_memory_bandwidth_GBps_per_stack{640};
     double transfer_bandwidth_GBps_per_stack{512};
+    double internal_payload_GBps_per_stack{};
     bool channel_by_physical_plane{};
     std::string cache_admission{"history_second_reference"};
     bool layer_lookahead_prefetch{};
@@ -85,6 +86,8 @@ struct HBFConfig {
     std::string address_mapping_policy{"megapage_round_robin"};
     bool align_tensors_to_command_group{true};
     bool prefetch_hyperpage_order{false};
+    int l2_page_mshrs{};
+    bool l2_stride_prefetch{};
 };
 
 struct D2DLinkConfig {
@@ -125,6 +128,9 @@ inline const char* memory_topology_name(MemoryTopology topology) {
 inline void validate_memory_system_config(const MemorySystemConfig& config,
                                           double core_frequency_mhz = 0) {
     config.address_layout.validate();
+    if (config.hbf.l2_page_mshrs < 0 ||
+        (config.hbf.l2_stride_prefetch && !config.hbf.l2_page_mshrs))
+        throw std::invalid_argument("invalid HBF L2 miss configuration");
     const auto valid_bandwidth = [](double value) {
         return std::isfinite(value) && value > 0.0;
     };
@@ -158,7 +164,7 @@ inline void validate_memory_system_config(const MemorySystemConfig& config,
         }
     }
     if (config.hbm.model_channels &&
-        (config.hbm.stacks < 1 || config.hbm.stacks > 5 ||
+        (config.hbm.stacks < 1 || config.hbm.stacks > 6 ||
          config.hbm.channels_per_stack != 16)) {
         throw std::invalid_argument(
             "channelized HBM requires 1-5 stacks and 16 channels per stack");
@@ -205,7 +211,9 @@ inline void validate_memory_system_config(const MemorySystemConfig& config,
          !std::isfinite(online.fast_memory_latency_ns) ||
          online.fast_memory_latency_ns < 0 ||
          !valid_bandwidth(online.fast_memory_bandwidth_GBps_per_stack) ||
-         !valid_bandwidth(online.transfer_bandwidth_GBps_per_stack))) {
+         !valid_bandwidth(online.transfer_bandwidth_GBps_per_stack) ||
+         !std::isfinite(online.internal_payload_GBps_per_stack) ||
+         online.internal_payload_GBps_per_stack < 0)) {
         throw std::invalid_argument(
             "invalid FlashLab online static read configuration");
     }
@@ -268,7 +276,11 @@ inline void validate_memory_system_config(const MemorySystemConfig& config,
         !valid_capacity(config.hbf.queue_capacity)) {
         throw std::invalid_argument("invalid HBF memory configuration");
     }
-    if (config.hbf.address_mapping_policy != "megapage_round_robin") {
+    const bool channel_interleave = config.hbf.address_mapping_policy == "channel_interleaved";
+    if (config.hbf.address_mapping_policy != "megapage_round_robin" &&
+        (!channel_interleave || !online.enabled || !online.channel_by_physical_plane ||
+         online.layer_lookahead_prefetch || config.hbf.controller.planes_per_address_group ||
+         config.hbf.controller.planes_per_die % config.hbf.controller.host_channels_per_stack)) {
         throw std::invalid_argument("invalid HBF address mapping policy");
     }
     if (config.hbf.prefetch_engine.queue_capacity <= 0 ||

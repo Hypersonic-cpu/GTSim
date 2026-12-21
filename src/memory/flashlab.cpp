@@ -28,6 +28,7 @@ class FlashLab final : public MemoryBackend {
     int capacity_;
     FlashLabOnlineReadConfig online_config_;
     const int address_group_planes_;
+    const bool channel_interleaved_;
     const std::uint64_t statistics_interval_ps_;
     std::map<std::uint64_t, std::uint64_t> read_bandwidth_bins_;
     std::uint64_t epoch_{}, scope_{};
@@ -77,6 +78,7 @@ public:
           capacity_(c.queue_capacity),
           online_config_(c.flashlab_online_read),
           address_group_planes_(c.controller.planes_per_address_group),
+          channel_interleaved_(c.address_mapping_policy == "channel_interleaved"),
           statistics_interval_ps_(c.controller.statistics_interval_ps) {
         f::SimulationSessionConfig cfg;
         cfg.enable_hbm = false;
@@ -107,6 +109,15 @@ public:
             d.read_sram_access_latency_ns =
                 c.controller.read_sram_access_latency_ns;
         }
+        if (online_config_.internal_payload_GBps_per_stack > 0) {
+            const double raw_per_stack =
+                online_config_.internal_payload_GBps_per_stack *
+                (1.0 + static_cast<double>(d.oob_bytes_per_page) / d.page_size_bytes);
+            const double raw_per_die = raw_per_stack / (d.channels_per_stack * d.dies_per_channel);
+            d.tsv_bandwidth_GBps = raw_per_stack;
+            d.channel_bandwidth_GBps = raw_per_die;
+            d.ecc_decode_raw_bandwidth_GBps_per_die = raw_per_die;
+        }
         cfg.static_hbf_blocks_per_plane = 1;
         static_bytes_ = static_cast<std::uint64_t>(d.stacks) *
                         d.channels_per_stack * d.dies_per_channel *
@@ -117,6 +128,21 @@ public:
     }
 
 private:
+    std::uint64_t channel_page(std::uint64_t page, bool inverse = false) const {
+        const auto& d = native_config_.hbf.device;
+        const auto stacks = std::uint64_t(d.stacks);
+        const auto dies = std::uint64_t(d.channels_per_stack);
+        const auto row = stacks * dies * d.planes_per_die;
+        constexpr std::uint64_t channels = 16;
+        const auto position = page % row / stacks;
+        const auto group = position / (dies * channels);
+        const auto within = position % (dies * channels);
+        const auto remapped = inverse
+            ? (within % dies) * channels + within / dies
+            : (within % channels) * dies + within / channels;
+        return page - page % row + (group * dies * channels + remapped) * stacks + page % stacks;
+    }
+
     std::uint64_t map_index_page(std::uint64_t page,
                                  const StaticRegion& region) const {
         const auto& d = native_config_.hbf.device;
@@ -206,6 +232,10 @@ private:
             online_->context(epoch_, scope_);
             suggest_previous_step();
             online_->observe_senses([this](std::uint64_t local_address) {
+                if (channel_interleaved_) {
+                    const auto bytes = native_config_.hbf.device.page_size_bytes;
+                    local_address = channel_page(local_address / bytes, true) * bytes;
+                }
                 const auto* region = static_region(base_ + local_address);
                 ++role_senses_[region ? region->role : Unclassified];
             });
@@ -229,7 +259,9 @@ public:
             const auto* region = static_region(r.global_addr);
             const bool cacheable = region && region->cacheable;
             std::function<std::uint64_t(std::uint64_t)> map_page;
-            if (region && region->role == IndexKey && address_group_planes_) {
+            if (channel_interleaved_) {
+                map_page = [this](std::uint64_t page) { return channel_page(page); };
+            } else if (region && region->role == IndexKey && address_group_planes_) {
                 map_page = [this, region](std::uint64_t page) {
                     return map_index_page(page, *region);
                 };
@@ -350,7 +382,12 @@ public:
             throw std::invalid_argument("FlashLab SRAM address outside device");
         auto* self = const_cast<FlashLab*>(this);
         self->initialize();
-        const auto a = session_->hbf_static_location(address - base_);
+        auto offset = address - base_;
+        if (channel_interleaved_) {
+            const auto bytes = native_config_.hbf.device.page_size_bytes;
+            offset = channel_page(offset / bytes) * bytes + offset % bytes;
+        }
+        const auto a = session_->hbf_static_location(offset);
         return {
             static_cast<int>(a.stack),
             static_cast<int>(

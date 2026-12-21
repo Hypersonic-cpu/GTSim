@@ -47,6 +47,7 @@ struct KernelTiming {
     std::size_t l2_lines_before{}, l2_lines_after{};
     std::uint64_t l2_read_hit_bytes{}, l2_read_merged_bytes{},
         l2_read_miss_bytes{}, tma_load_bytes{}, tma_store_bytes{};
+    std::uint64_t hbf_l2_page_requests{}, hbf_l2_fill_bytes{}, hbf_l2_prefetch_pages{};
     std::size_t cta_count{}, active_sms{};
     std::uint64_t async_load_operations{}, async_load_bytes{};
     std::uint64_t tma_load_operations{}, tma_store_operations{},

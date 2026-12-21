@@ -4,6 +4,7 @@
 #include "memory/base.h"
 #include "kernel_prefetch_session.h"
 #include "lookahead_prefetch_session.h"
+#include "stride_prefetch_session.h"
 
 #include <algorithm>
 #include <cassert>
@@ -324,8 +325,11 @@ void StreamingProgramRunner::receive_program_manifest() {
                                           wire.preloaded, wire.read_only,
                                           wire.tile_major, wire.role});
             const auto& allocated = registry_.at(wire.id);
+            const auto logical_bytes = allocated.tile_major
+                ? allocated.shape[0] * allocated.shape[1] * bytes_per_element(allocated.dtype)
+                : allocated.byte_size();
             timing_.logical_allocated_bytes[memory_tier_name(
-                allocated.initial_memory_tier)] += allocated.byte_size();
+                allocated.initial_memory_tier)] += logical_bytes;
             timing_.tensor_addresses[wire.tier].emplace(
                 wire.name, allocated.global_base_address);
             continue;
@@ -683,6 +687,15 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
                     lookahead->complete(node, now);
                 };
             }
+            std::optional<StridePrefetchSession> stride_prefetch;
+            if (config_.memory.hbf.l2_stride_prefetch && !ideal_launch) {
+                if (lookahead || panel)
+                    throw std::invalid_argument("L2 stride prefetch requires exclusive policy");
+                stride_prefetch.emplace(*active_dag, registry_, *simulator_->simulated_gpu, config_);
+                simulator_->tma_issue_observer = [&](int node, int) {
+                    stride_prefetch->issue(node);
+                };
+            }
             const bool terminal =
                 !ideal_launch && complete_at_last_node_ &&
                 stream_state_.completed_launches + 1 == launches_.size();
@@ -704,6 +717,12 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
                 l2_after.merged_bytes - l2_before.merged_bytes;
             launch_timing.l2_read_miss_bytes =
                 l2_after.miss_bytes - l2_before.miss_bytes;
+            launch_timing.hbf_l2_page_requests =
+                l2_after.hbf_page_requests - l2_before.hbf_page_requests;
+            launch_timing.hbf_l2_fill_bytes =
+                l2_after.hbf_page_fill_bytes - l2_before.hbf_page_fill_bytes;
+            launch_timing.hbf_l2_prefetch_pages =
+                l2_after.hbf_prefetch_pages - l2_before.hbf_prefetch_pages;
             measure_kernel(*active_dag, simulator_->config.num_sms,
                            launch_timing, registry_, measured_operations_,
                            measured_memory_operations_);

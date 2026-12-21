@@ -356,7 +356,11 @@ def optimize(flow, config, layouts=None, origin_launches=None):
     if any(len(dims) != 2 or min(dims) <= 0 for dims in shapes.values()):
         raise ValueError("prefetch planning requires positive two-dimensional tensors")
     selected = None if config.eligible_tensors is None else set(config.eligible_tensors)
-    sizes = {name: dims[0] * dims[1] * widths[name] for name, dims in shapes.items()}
+    sizes = {
+        name: (layouts[name].storage_elements(dims) if layouts.get(name) is not None
+               else dims[0] * dims[1]) * widths[name]
+        for name, dims in shapes.items()
+    }
     eligible, bases, cursor = set(), {}, 0
     for tensor in flow.tensors:
         if tensor.tier != A.MemorySpace.HBF:

@@ -1,0 +1,180 @@
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+import math
+import os
+from pathlib import Path
+from random import Random
+import subprocess
+import sys
+
+import yaml
+
+from workload.decoder_block import DecoderBlock
+from workload.gemm import GemmSchedule, emit_gemm
+from workload.program import Program
+
+
+PROFILES = Path("configs/v0.1.0-untested")
+ARCHITECTURE = PROFILES / "h200-sxm.yaml"
+FULL_HBM = PROFILES / "h200-tile-lens-full-hbm.yaml"
+HYBRID = PROFILES / "h200-tile-lens-hybrid.yaml"
+GLM_TABLE = Path("configs/software/glm5/gemm_tuning_h100_full_hbm.json")
+
+
+def workload(model, batch, operator):
+    program = Program(model)
+    if model == "glm":
+        table = json.loads(GLM_TABLE.read_text())["entries"]
+        entry, = (row for row in table if row["m"] == batch and operator in row["operators"])
+        k, n = entry["k"], entry["n"]
+        program.tensor("A", batch, k, external=True)
+        program.tensor("B", k, n, external=True)
+        program.tensor("C", batch, n)
+        emit_gemm(program, "gemm", "A", "B", "C", batch, n, k, 132,
+                  GemmSchedule(**entry["schedule"]))
+        return program, "C", "B", k, n, ()
+    if model == "llama":
+        k, n = 8192, 28672
+        program.tensor("A", batch, k, external=True)
+        program.tensor("B", k, n, external=True)
+        program.tensor("C", batch, n)
+        emit_gemm(program, "gemm", "A", "B", "C", batch, n, k, 132,
+                  GemmSchedule(64, 128, 64))
+        return program, "C", "B", k, n, ()
+    k, n, experts, topk = 2048, 1536, 128, 8
+    random = Random(17)
+    ids = sorted(expert for _ in range(batch)
+                 for expert in random.sample(range(experts), topk))
+    rows = len(ids)
+    program.tensor("A", rows, k, external=True)
+    expert_ids = program.parameter("IDS", "index_list", ids)
+    mapping = program.parameter("MAP", "index_list", list(range(rows)))
+    block = DecoderBlock(program, {"hidden_size": k, "rms_norm_eps": 1e-5},
+                         0, batch, 132)
+    output = block.grouped("gemm", "A", rows, k, n, experts, expert_ids,
+                           mapping, mapping, rows)
+    return program, output, "l0_w_gemm", k, n, (
+        "--gemm-bm", "16", "--gemm-bn", "256",
+        "--gemm-bk", "128", "--gemm-stages", "2",
+    )
+
+
+def write_json(path, data):
+    path.write_text(json.dumps(data, indent=2) + "\n")
+
+
+def provision_prefetch_queues(profile):
+    hbf = profile["hbf"]
+    controller = hbf["controller"]
+    online = hbf["flashlab_online_read"]
+    page_bytes = controller["page_bytes"]
+    bus = min(hbf["read_bw_GBps"], profile["d2dlink"]["gpu_to_hbm"]["bandwidth_GBps"])
+    pages = math.ceil(bus * controller["sense_latency_us"] * 1000 / page_bytes)
+    hbf["l2_page_mshrs"] = 1 << (math.ceil(2 * pages / 0.75) - 1).bit_length()
+    per_stack = math.ceil(hbf["l2_page_mshrs"] / controller["stacks"])
+    online["mshrs_per_stack"] = 1 << (per_stack - 1).bit_length()
+    online["pending_pages_per_channel"] = math.ceil(
+        online["mshrs_per_stack"] / controller["host_channels_per_stack"]
+    )
+    online["queue_bytes_per_stack"] = online["mshrs_per_stack"] * page_bytes
+
+def run(args, trial):
+    model, batch, operator, layout, prefetch = trial
+    prefix = model if operator is None else f"{model}-{operator}"
+    folder = args.out / f"{prefix}-b{batch}-{layout}-prefetch{int(prefetch)}"
+    folder.mkdir(parents=True, exist_ok=True)
+    program, output, weight, k, n, geometry = workload(model, batch, operator)
+    source = folder / "gemm.progir"
+    source.write_text(program.render(output))
+    params = folder / "params.json"
+    write_json(params, program.bindings())
+    argv = [
+        sys.executable, "frontend/tools/run_qwen_simulations.py",
+        "--runner", str(args.runner), "--source", str(source),
+        "--architecture", str(ARCHITECTURE), "--out", str(folder),
+        "--params", str(params), *geometry,
+    ]
+    memory = FULL_HBM
+    if layout != "hbm":
+        placements = folder / "placement.json"
+        write_json(placements, {weight: "HBF"})
+        argv.extend(("--tensor-placements", str(placements)))
+        if layout != "row":
+            dims = (64, 32) if layout == "tile" else (min(2048, k & -k), 1)
+            sidecar = folder / "layout.json"
+            write_json(sidecar, {weight: dict(tile_k=dims[0], tile_n=dims[1], matrix_k=k)})
+            argv.extend(("--tensor-layouts", str(sidecar)))
+        profile = dict(args.hybrid_config)
+        profile["hbf"] = dict(profile["hbf"])
+        profile["hbf"]["l2_stride_prefetch"] = prefetch
+        if args.channel_interleave:
+            profile["hbf"]["address_mapping_policy"] = "channel_interleaved"
+        memory = folder / "memory.yaml"
+        memory.write_text(yaml.safe_dump(profile, sort_keys=False))
+    argv.extend(("--memory", str(memory)))
+    env = {**os.environ, "GTSIM_CORE_THREADS": str(args.threads),
+           "GTSIM_CTA_WORKERS": str(args.frontend_workers)}
+    with (folder / "driver.log").open("w") as log:
+        subprocess.run(argv, check=True, env=env, stdout=log, stderr=subprocess.STDOUT)
+    timing = json.loads((folder / "result.json").read_text())["timing"]
+    kernel = timing["per_kernel"][0]
+    cycles = timing["total_cycles"]
+    weight_bytes = k * n * 2
+    if model == "qwen":
+        weight_bytes *= len(set(program.bindings()["IDS"]))
+    hbf = kernel.get("memory", {}).get("HBF", {})
+    senses = hbf.get("counters", {}).get("nand_senses")
+    result = dict(model=model, batch=batch, operator=operator, n=n, k=k, layout=layout, prefetch=prefetch,
+                  cycles=cycles, weight_bytes=weight_bytes,
+                  useful_weight_GBps=weight_bytes * 2 / cycles,
+                  hbf_bytes=hbf.get("read_bytes", 0), nand_senses=senses,
+                  l2_hbf_pages=kernel["hbf_l2_page_requests"],
+                  l2_prefetch_pages=kernel["hbf_l2_prefetch_pages"],
+                  l2_fill_bytes=kernel["hbf_l2_fill_bytes"])
+    print(json.dumps(result), flush=True)
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--runner", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--models", choices=("llama", "qwen", "glm"), nargs="+", default=("llama", "qwen"))
+    parser.add_argument("--glm-operators", nargs="+",
+                        default=("index_k_projection", "kv_a", "q_a", "attention_output"))
+    parser.add_argument("--batches", type=int, nargs="+")
+    parser.add_argument("--layouts", choices=("hbm", "row", "column", "tile"), nargs="+",
+                        default=("hbm", "row", "column", "tile"))
+    parser.add_argument("--hybrid-profile", type=Path, default=HYBRID)
+    parser.add_argument("--channel-interleave", action="store_true")
+    parser.add_argument("--bdp-queues", action="store_true")
+    parser.add_argument("--jobs", type=int, default=6)
+    parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--frontend-workers", type=int, default=4)
+    args = parser.parse_args()
+    if min(args.jobs, args.threads, args.frontend_workers, *(args.batches or ())) < 1:
+        parser.error("all counts must be positive")
+    args.hybrid_config = yaml.safe_load(args.hybrid_profile.read_text())
+    if args.bdp_queues:
+        provision_prefetch_queues(args.hybrid_config)
+    cases = [
+        (model, batch, operator, layout, prefetch)
+        for model in args.models
+        for batch in (args.batches or ((16, 32, 64) if model == "glm" else (16, 64, 256)))
+        for operator in (args.glm_operators if model == "glm" else (None,))
+        for layout in args.layouts
+        for prefetch in ((False,) if layout == "hbm" else (False, True))
+    ]
+    with ThreadPoolExecutor(args.jobs) as workers:
+        results = list(workers.map(lambda trial: run(args, trial), cases))
+    baseline = {(r["model"], r["batch"], r["operator"]): r["cycles"] for r in results if r["layout"] == "hbm"}
+    for result in results:
+        control = baseline.get((result["model"], result["batch"], result["operator"]))
+        if control:
+            result["relative_to_hbm"] = result["cycles"] / control
+    write_json(args.out / "summary.json", results)
+
+
+if __name__ == "__main__":
+    main()

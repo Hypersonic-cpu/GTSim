@@ -72,6 +72,30 @@ int main() {
         require(memory.statistics(16).hbm.request_count == 1,
                 "merged HBF-tagged access must use FullHBM's single controller");
 
+        const auto& weights = tensors.allocate_tensor(
+            8, "weights", {64, 64}, {64, 1}, DataType::BF16, MemoryTier::HBF,
+            true, true, TileMajorLayout{64, 32, 64});
+        const auto base = weights.global_base_address;
+        L2Cache page_cache(8192, 128, 2, 256, 0, 16, false, tensors, 4);
+        require(page_cache.prefetch_hbf_page(8, base), "prefetch must be admitted");
+        require(page_cache.enqueue_transaction_key(12, {8, 128, base + 128}, false),
+                "HBF demand must be admitted");
+        require(page_cache.step(0).empty(), "a pending page cannot complete demand");
+        const auto page_requests = page_cache.take_backend_requests();
+        require(page_requests.size() == 1 && page_requests[0].size_bytes == 4096 &&
+                page_requests[0].global_addr == base, "demand and prefetch must merge by page");
+        page_cache.handle_response({page_requests[0].request_id, base, MemoryTier::HBF,
+                                    true, 4096}, 1);
+        for (int cycle = 1; cycle < 18; ++cycle)
+            require(page_cache.step(cycle).empty(), "waiter must wait for full L2 fill");
+        require(page_cache.step(18) == std::vector<int>{12}, "page fill must wake its waiter");
+        require(page_cache.resident_line_count() == 32, "the entire page must occupy L2");
+        require(page_cache.enqueue_transaction_key(13, {8, 3968, base + 3968}, false),
+                "an untouched line in the filled page must be accessible");
+        page_cache.step(19);
+        require(page_cache.step(21) == std::vector<int>{13} &&
+                page_cache.take_backend_requests().empty(), "the untouched line must hit");
+
         std::cout << "Global memory address tests passed\n";
         return 0;
     } catch (const std::exception& error) {

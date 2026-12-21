@@ -1,0 +1,69 @@
+topology: Cascaded
+hbm:
+  backend: naive
+  stacks: 6
+  channels_per_stack: 16
+  model_channels: true
+  capacity_bytes_per_stack: 23500001280
+  read_bw_GBps: 4915.2
+  write_max_bw_GBps: 2457.6
+  read_latency_cycles: 84
+  write_latency_cycles: 84
+address_layout:
+  enabled: true
+  hbm_base: 0
+  hbm_capacity_bytes: 141000007680
+  hbf_base: 141000007680
+  hbf_capacity_bytes: 4131221667840
+d2dlink:
+  gpu_to_hbm:
+    bandwidth_GBps: 4915.2
+    latency_cycles: 10
+  hbm_to_hbf:
+    bandwidth_GBps: 4915.2
+    latency_cycles: 10
+hbf:
+  backend: flashlab
+  l2_page_mshrs: 2048
+  l2_stride_prefetch: true
+  address_mapping_policy: megapage_round_robin
+  align_tensors_to_command_group: false
+  queue_capacity: 65536
+  read_bw_GBps: 4915.2
+  write_bw_GBps: 251.65824
+  read_latency_cycles: 10000
+  write_latency_cycles: 150000
+  prefetch_engine:
+    enabled: false
+  flashlab_online_read:
+    enabled: true
+    scheduler: ready_plane
+    kv_cache_bytes_per_stack: 0
+    channel_by_physical_plane: true
+    command_interval_ns: 2
+    transfer_bandwidth_GBps_per_stack: 819.2
+    internal_payload_GBps_per_stack: 2048
+    pending_pages_per_channel: 64
+    queue_bytes_per_stack: 4194304
+  controller:
+    geometry: grouped_planes
+    stacks: 6
+    host_channels_per_stack: 16
+    dies_per_stack: 16
+    planes_per_die: 160
+    planes_per_command_group: 1
+    banks_per_channel: 160
+    planes_per_bank: 1
+    blocks_per_plane: 342
+    pages_per_block: 192
+    page_bytes: 4096
+    page_buffers_per_bank: 2
+    host_stripe_bytes: 4096
+    read_target_GBps_per_stack: 819.2
+    write_target_GBps_per_stack: 41.94304
+    ucie_ceiling_GBps_per_stack: 1536
+    sense_latency_us: 5
+    program_latency_us: 75
+    erase_latency_us: 2000
+    enable_read_sram: false
+    allow_program: false

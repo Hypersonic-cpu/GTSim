@@ -567,23 +567,23 @@ compute_dram_subop_lines(const DAGNode& node, const TensorMetadata& tensor,
     if (const auto& layout = tensor.tile_major) {
         const auto line = static_cast<std::uint64_t>(line_size_bytes);
         const auto column_bytes = layout->tile_k * elem_bytes;
-        if (static_cast<std::uint64_t>(node.tile.dim(0)) != layout->tile_k ||
-            node.tile.off(0) % layout->tile_k ||
-            tensor.global_base_address % line ||
-            layout->tile_n * column_bytes % line ||
-            node.tile.off(1) * column_bytes % line ||
-            node.tile.dim(1) * column_bytes % line ||
-            elems_per_subop * elem_bytes % line)
-            throw std::invalid_argument(
-                "unsupported tile-major cache-line packet: " + node.name);
-        for (int i = base_idx;
-             i < std::min(base_idx + elems_per_subop, total_elements);
-             i += line_size_bytes / elem_bytes) {
-            const auto addr = compute_global_element_addr(node, tensor, i);
-            lines.push_back(
-                {node.matrix_id, addr - tensor.global_base_address, addr});
+        if (static_cast<std::uint64_t>(node.tile.dim(0)) == layout->tile_k &&
+            (node.tile.off(0) % layout->matrix_k) % layout->tile_k == 0 &&
+            node.tile.off(0) % layout->matrix_k + layout->tile_k <= layout->matrix_k &&
+            tensor.global_base_address % line == 0 &&
+            layout->tile_n * column_bytes % line == 0 &&
+            node.tile.off(1) * column_bytes % line == 0 &&
+            node.tile.dim(1) * column_bytes % line == 0 &&
+            elems_per_subop * elem_bytes % line == 0) {
+            for (int i = base_idx;
+                 i < std::min(base_idx + elems_per_subop, total_elements);
+                 i += line_size_bytes / elem_bytes) {
+                const auto addr = compute_global_element_addr(node, tensor, i);
+                lines.push_back(
+                    {node.matrix_id, addr - tensor.global_base_address, addr});
+            }
+            return lines;
         }
-        return lines;
     }
 
     std::unordered_set<std::uint64_t> seen;
@@ -637,7 +637,8 @@ public:
     L2Cache(int cache_size_bytes, int line_size_bytes, int hit_latency_cycles,
             int l2_bandwidth_bytes_per_cycle,
             int l2_write_bandwidth_bytes_per_cycle, int l2_queue_depth,
-            bool bypass_cache, const TensorRegistry& tensors)
+            bool bypass_cache, const TensorRegistry& tensors,
+            int hbf_page_mshrs = 0)
         : line_size_bytes(line_size_bytes),
           hit_latency_cycles(hit_latency_cycles),
           l2_bandwidth_bytes_per_cycle(l2_bandwidth_bytes_per_cycle),
@@ -646,7 +647,14 @@ public:
           l2_queue_depth(l2_queue_depth),
           bypass_cache(bypass_cache),
           max_lines(static_cast<size_t>(cache_size_bytes / line_size_bytes)),
-          tensors(tensors) {}
+          tensors(tensors),
+          hbf_page_mshrs(hbf_page_mshrs) {
+        if (hbf_page_mshrs && (page_bytes % line_size_bytes ||
+            bypass_cache || max_lines < static_cast<size_t>(page_bytes / line_size_bytes) ||
+            l2_bandwidth_bytes_per_cycle < line_size_bytes)) {
+            throw std::invalid_argument("invalid HBF L2 page-fill configuration");
+        }
+    }
 
     bool can_accept_transaction() const {
         return l2_queue_read.size() + l2_queue_write.size() <
@@ -662,6 +670,7 @@ public:
 
     struct ReadCounters {
         std::uint64_t hit_bytes{}, merged_bytes{}, miss_bytes{};
+        std::uint64_t hbf_page_requests{}, hbf_page_fill_bytes{}, hbf_prefetch_pages{};
     };
 
     ReadCounters read_counters() const {
@@ -790,7 +799,25 @@ public:
         const int remaining_write_tx = write_budget_tx - writes_processed;
         const int read_budget = read_budget_tx + remaining_write_tx;
         int reads_processed = 0;
+        while (!page_fills.empty() && reads_processed < read_budget) {
+            auto& fill = page_fills.front();
+            const auto offset = static_cast<std::uint64_t>(fill.offset);
+            const auto key = fill.page;
+            insert_line({key.matrix_id, key.line_addr + offset,
+                         key.global_line_addr + offset}, false);
+            fill.offset += line_size_bytes;
+            ++reads_processed;
+            read_counters_.hbf_page_fill_bytes += line_size_bytes;
+            if (fill.offset == page_bytes) {
+                finish_waiters(page_mshr, key, current_cycle);
+                page_fills.pop_front();
+            }
+        }
         while (!l2_queue_read.empty() && reads_processed < read_budget) {
+            const auto& next = l2_queue_read.front();
+            if (uses_hbf_pages(next) && page_mshr.size() >= static_cast<size_t>(hbf_page_mshrs) &&
+                !page_mshr.contains(page_key(next.line)) && !cache.contains(next.line))
+                break;
             L2Access access = std::move(l2_queue_read.front());
             l2_queue_read.pop_front();
             ++reads_processed;
@@ -801,7 +828,7 @@ public:
 
     bool idle() const {
         return l2_queue_read.empty() && l2_queue_write.empty() &&
-               mshr.empty() && backend_requests.empty() &&
+               mshr.empty() && page_mshr.empty() && backend_requests.empty() &&
                completion_queue.empty();
     }
 
@@ -809,6 +836,24 @@ public:
         std::vector<MemRequest> requests;
         requests.swap(backend_requests);
         return requests;
+    }
+
+    bool prefetch_hbf_page(int tensor_id, std::uint64_t address) {
+        const auto& tensor = tensors.at(tensor_id);
+        const CacheLineKey key{tensor_id, address - tensor.global_base_address, address};
+        if (!hbf_page_mshrs || address % page_bytes)
+            throw std::invalid_argument("invalid HBF page prefetch");
+        if (page_mshr.contains(key)) return true;
+        if (page_mshr.size() >= static_cast<size_t>(hbf_page_mshrs * 3LL / 4))
+            return false;
+        for (int offset = 0; offset < page_bytes; offset += line_size_bytes) {
+            if (!cache.contains({tensor_id, key.line_addr + offset, address + offset})) {
+                start_page(key, nullptr);
+                ++read_counters_.hbf_prefetch_pages;
+                return true;
+            }
+        }
+        return true;
     }
 
     void handle_response(const MemResponse& response, int current_cycle) {
@@ -830,6 +875,14 @@ public:
             throw std::runtime_error(
                 "memory response address does not match its request");
         }
+        if (const auto page = page_mshr.find(key);
+            page != page_mshr.end() && page->second.backend_request_id == response.request_id) {
+            if (response.tier != MemoryTier::HBF || response.size_bytes != page_bytes)
+                throw std::runtime_error("invalid HBF page completion");
+            page_fills.push_back({key, 0});
+            backend_request_to_line.erase(request_it);
+            return;
+        }
         const auto mshr_it = mshr.find(key);
         if (mshr_it == mshr.end() ||
             mshr_it->second.backend_request_id != response.request_id ||
@@ -841,12 +894,8 @@ public:
         if (!bypass_cache && max_lines > 0 && mshr_it->second.any_read) {
             insert_line(key, mshr_it->second.any_write);
         }
-        for (const auto& access : mshr_it->second.waiting) {
-            completion_queue.push_back(
-                {access.node_id, current_cycle + hit_latency_cycles});
-        }
+        finish_waiters(mshr, key, current_cycle);
         backend_request_to_line.erase(request_it);
-        mshr.erase(mshr_it);
     }
 
 private:
@@ -861,7 +910,12 @@ private:
 
     std::list<CacheLineKey> lru_list;
     std::unordered_map<CacheLineKey, CacheLineState, CacheLineKeyHash> cache;
-    std::unordered_map<CacheLineKey, MSHREntry, CacheLineKeyHash> mshr;
+    using MissTable = std::unordered_map<CacheLineKey, MSHREntry, CacheLineKeyHash>;
+    MissTable mshr, page_mshr;
+    static constexpr int page_bytes = 4096;
+    struct PageFill { CacheLineKey page; int offset; };
+    std::deque<PageFill> page_fills;
+    int hbf_page_mshrs;
     std::unordered_map<std::uint64_t, CacheLineKey> backend_request_to_line;
     std::deque<L2Access> l2_queue_read;
     std::deque<L2Access> l2_queue_write;
@@ -879,6 +933,42 @@ private:
         return {node.matrix_id, 0, global_line_addr};
     }
 
+    bool uses_hbf_pages(const L2Access& access) const {
+        if (!hbf_page_mshrs || access.tier != MemoryTier::HBF ||
+            access.operation != MemoryOperation::Read)
+            return false;
+        const auto& tensor = tensors.at(access.line.matrix_id);
+        return tensor.read_only && tensor.global_base_address % page_bytes == 0;
+    }
+
+    static CacheLineKey page_key(CacheLineKey key) {
+        const auto offset = key.global_line_addr % page_bytes;
+        key.global_line_addr -= offset;
+        key.line_addr -= offset;
+        return key;
+    }
+
+    void start_page(const CacheLineKey& key, const L2Access* access) {
+        tensors.validate_access(key.global_line_addr, page_bytes, MemoryTier::HBF, false);
+        const auto request = next_request_id++;
+        MSHREntry entry{{}, false, true, request, MemoryTier::HBF};
+        if (access) entry.waiting.push_back(*access);
+        page_mshr.emplace(key, std::move(entry));
+        backend_request_to_line.emplace(request, key);
+        MemoryRoutingHint routing;
+        if (access) routing.consumer_node = access->node_id;
+        backend_requests.push_back({request, key.global_line_addr, page_bytes,
+                                    MemoryOperation::Read, MemoryTier::HBF, routing});
+        ++read_counters_.hbf_page_requests;
+    }
+
+    void finish_waiters(MissTable& table, const CacheLineKey& key, int current_cycle) {
+        const auto entry = table.find(key);
+        for (const auto& access : entry->second.waiting)
+            completion_queue.push_back({access.node_id, current_cycle + hit_latency_cycles});
+        table.erase(entry);
+    }
+
     void process_access(const L2Access& access, int current_cycle,
                         bool cache_enabled) {
         if (cache_enabled) {
@@ -894,6 +984,18 @@ private:
                     {access.node_id, current_cycle + hit_latency_cycles});
                 return;
             }
+        }
+
+        if (uses_hbf_pages(access)) {
+            const auto key = page_key(access.line);
+            if (auto page = page_mshr.find(key); page != page_mshr.end()) {
+                read_counters_.merged_bytes += access.size_bytes;
+                page->second.waiting.push_back(access);
+            } else {
+                read_counters_.miss_bytes += access.size_bytes;
+                start_page(key, &access);
+            }
+            return;
         }
 
         auto mshr_it = mshr.find(access.line);
