@@ -153,6 +153,7 @@ public:
             for (const auto& step : steps_)
                 for (const auto page : step.pages)
                     if (seen.insert(page).second) oracle_pages_.push_back(page);
+            controller_.l2()->set_hbf_oracle_page_order(oracle_pages_);
         } else {
             controller_.set_hbf_page_consumer_observer(
                 [this](int node, int cycle) { observe_demand(node, cycle); });
@@ -164,6 +165,7 @@ public:
     StridePrefetchSession& operator=(const StridePrefetchSession&) = delete;
 
     ~StridePrefetchSession() {
+        if (oracle_) controller_.l2()->set_hbf_oracle_page_order({});
         controller_.set_hbf_page_consumer_observer({});
         controller_.set_hbf_prefetch_pump({});
     }

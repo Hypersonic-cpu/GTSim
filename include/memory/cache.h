@@ -17,6 +17,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
+#include <span>
 #include <vector>
 
 namespace GTSim {
@@ -847,6 +848,12 @@ public:
         return (partition_lru.size() / 2 * 14 * line_size_bytes) / hbf_page_bytes;
     }
 
+    void set_hbf_oracle_page_order(std::span<const std::uint64_t> pages) {
+        hbf_oracle_page_order.clear();
+        for (std::size_t rank = 0; rank < pages.size(); ++rank)
+            hbf_oracle_page_order.emplace(pages[rank], rank);
+    }
+
     void observe_hbf_page_consumers(bool enable) {
         report_hbf_consumers = enable;
         hbf_page_consumers.clear();
@@ -925,6 +932,7 @@ private:
     std::function<bool(std::uint64_t)> hbf_page_range;
     std::unordered_map<std::uint64_t, std::vector<int>> hbf_demand_mshrs;
     std::unordered_set<std::uint64_t> hbf_demanded_pages, hbf_resident_prefetches;
+    std::unordered_map<std::uint64_t, std::size_t> hbf_oracle_page_order;
     std::uint64_t hbf_useful_prefetch{}, hbf_evicted_prefetch{};
     std::size_t hbf_page_mshr_capacity{};
     bool retain_hbf{};
@@ -1044,6 +1052,22 @@ private:
         bucket.splice(bucket.begin(), bucket, it->second.lru_it);
     }
 
+    auto find_hbf_victim(std::list<CacheLineKey>& bucket) {
+        auto farthest = std::prev(bucket.end());
+        std::size_t farthest_rank = 0;
+        for (auto i = bucket.rbegin(); i != bucket.rend(); ++i) {
+            const auto page = page_address(i->global_line_addr);
+            const auto line = std::prev(i.base());
+            if (!hbf_resident_prefetches.contains(page)) return line;
+            const auto rank = hbf_oracle_page_order.find(page);
+            if (rank != hbf_oracle_page_order.end() && rank->second > farthest_rank) {
+                farthest_rank = rank->second;
+                farthest = line;
+            }
+        }
+        return farthest;
+    }
+
     void insert_line(const CacheLineKey& key, bool dirty, MemoryTier tier) {
         auto it = cache.find(key);
         if (it != cache.end()) {
@@ -1058,8 +1082,10 @@ private:
         auto& bucket = partition_lru.empty() ? lru_list : partition_lru[index];
         const auto ways = partition_lru.empty() ? max_lines : (hbf ? 14u : 2u);
         if (!(hbf && retain_hbf) && bucket.size() >= ways && !bucket.empty()) {
-            const CacheLineKey victim = bucket.back();
-            bucket.pop_back();
+            const auto replacement = hbf && !hbf_oracle_page_order.empty()
+                ? find_hbf_victim(bucket) : std::prev(bucket.end());
+            const CacheLineKey victim = *replacement;
+            bucket.erase(replacement);
             if (hbf)
                 hbf_evicted_prefetch +=
                     hbf_resident_prefetches.erase(page_address(victim.global_line_addr));
