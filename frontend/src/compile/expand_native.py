@@ -207,6 +207,7 @@ class NativeExpander:
                     )
                     shape = tuple(resolver.value(v) for v in step.region.shape)
                     if step.opcode in (
+                        A.NativeOpcode.ASYNC_LOAD,
                         A.NativeOpcode.TMA_LOAD,
                         A.NativeOpcode.TMA_STORE,
                     ) and (
@@ -273,7 +274,7 @@ class NativeExpander:
                 resources = self.region.resources
                 cta_record = A.CTA(
                     identity,
-                    resolver.value(self.region.sm.expression),
+                    resolver.value(self.region.sm.expression) if self.region.sm else None,
                     resources.warps,
                     resources.shared_bytes,
                     resources.register_bytes,

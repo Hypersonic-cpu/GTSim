@@ -122,3 +122,29 @@ first history-page TMA issue in a query after the producing Top-K row
 completed. For an IndexShare layer the producer is its earlier full
 indexer layer. Run with `--pages` to save individual page timestamps for
 comparison with controller misses.
+## SGLang Hopper BF16 profile
+
+`configs/software/glm5/sglang_hopper_bf16.yaml` selects the BF16 DSA
+path for Layer 6. Use it with `decoder.pre_norm_residual` for decode or
+select the same layer implementation with `glm5.trace_window` for prefill.
+Decode accepts either `initial_context_length` or a list
+`initial_context_lengths` with one value per request.
+
+The layer parameters control the compute schedule.
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `splits` | 0 | FA3 automatic Split-KV, with 1 requesting direct output and larger values setting the split ceiling |
+| `tile`, `head_tile` | 64, 64 | Tokens and query heads in an attention tile |
+| `stages` | 2 | Shared-memory pipeline depth |
+| `runtime_tiles` | true | Select runtime work-tile claiming for decode |
+| `score_tile`, `scan_tile` | 256, 1024 | Indexer scoring tile and Top-K scan tile |
+
+The shared FA3 FlowIR uses packed dense TMA reads for ordinary attention
+and warp-issued, indexed asynchronous reads for MLA. The sparse prefill
+specialization uses one query and head tile per CTA, a direct epilogue,
+and no scheduler-preparation launch. Decode can use the reusable
+`attention_split_kv_reduce` kernel. Prepared split counts and trace
+addresses are supplied by the frontend. The prepare launch models metadata
+traffic and work, and the simulator claims the next work tile when its
+current tile retires.

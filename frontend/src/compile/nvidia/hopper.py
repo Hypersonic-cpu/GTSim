@@ -175,7 +175,7 @@ def select(op, flow, positions):
             ),
             op.dependencies,
         )
-    if "bulk_copy_exact" in op.capabilities:
+    if {"bulk_copy_exact", "async_copy"}.intersection(op.capabilities):
         from .vector import select_vector
 
         return select_vector(op, flow)
@@ -216,7 +216,7 @@ def lower_region(flow):
     base_registers = 32
     bm, bn, _ = p.tile_shape
     registers = p.warps * 32 * base_registers * 4 + bm * bn * 4
-    if flow.origin == "fa3_gqa_decode_split":
+    if flow.origin == "fa3_decode":
         _, _, d = p.tile_shape
         mm, mn, _ = p.matrix_shape
         physical_m = (bm + mm - 1) // mm * mm
@@ -245,7 +245,7 @@ def lower_region(flow):
                 replace(
                     step, leading_dim=dimension(tensors[step.region.tensor].shape[1])
                 )
-                if step.opcode in (A.NativeOpcode.TMA_LOAD, A.NativeOpcode.TMA_STORE)
+                if step.opcode in (A.NativeOpcode.ASYNC_LOAD, A.NativeOpcode.TMA_LOAD, A.NativeOpcode.TMA_STORE)
                 and step.leading_dim is None
                 else step
                 for step in pattern.steps
@@ -276,9 +276,8 @@ def lower_region(flow):
         flow.dependency_rules,
         flow.static_ifs,
         cta_variable,
-        index(
-            "%"
-            + cta_variable
+        None if flow.mapping.placement == A.Placement.WORK_QUEUE else index(
+            "%" + cta_variable
             + (
                 " mod %NUM_SMS"
                 if flow.mapping.placement == A.Placement.ROUND_ROBIN

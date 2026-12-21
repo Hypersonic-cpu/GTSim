@@ -5,6 +5,7 @@ import re
 
 
 DSA_MLA = "dsa_mla.split_kv"
+DSA_SGLANG = "dsa_mla.sglang_hopper_bf16"
 DENSE_FFN = "dense_swiglu.gemm_chain"
 MOE_FFN = "moe_swiglu.grouped_gemm"
 
@@ -16,6 +17,13 @@ class DecoderLayer:
     ffn: str | None
     splits: int = 8
     intermediate_size: int | None = None
+    attention: str = DSA_MLA
+    tile: int = 32
+    stages: int = 2
+    runtime_tiles: bool = False
+    head_tile: int = 64
+    score_tile: int = 256
+    scan_tile: int = 1024
 
 
 def layer_number(value):
@@ -45,12 +53,31 @@ def decoder_layers(specs, model):
             raise ValueError(f"{label}: layers must be in model order and within the checkpoint")
 
         attention = fields(spec["attention"], {"implementation", "parameters", "inputs"}, label)
-        if attention["implementation"] != DSA_MLA:
+        implementation = attention["implementation"]
+        if implementation not in (DSA_MLA, DSA_SGLANG):
             raise ValueError(f"{label}: unsupported Attention implementation")
-        parameters = fields(attention.get("parameters", {}), {"splits"}, label)
-        splits = parameters.get("splits", 8)
-        if type(splits) is not int or splits < 1 or model["index_topk"] % (splits * 32):
-            raise ValueError(f"{label}: Top-K must be divisible by splits × 32")
+        default_tile = 64 if implementation == DSA_SGLANG else 32
+        allowed = {"splits", "tile", "stages", "runtime_tiles", "head_tile", "score_tile", "scan_tile"} if implementation == DSA_SGLANG else {"splits"}
+        parameters = fields(attention.get("parameters", {}), allowed, label)
+        splits = parameters.get("splits", 0 if implementation == DSA_SGLANG else 8)
+        tile = parameters.get("tile", default_tile)
+        stages = parameters.get("stages", 2)
+        runtime_tiles = parameters.get("runtime_tiles", implementation == DSA_SGLANG)
+        head_tile = parameters.get("head_tile", 64)
+        score_tile = parameters.get("score_tile", 256)
+        scan_tile = parameters.get("scan_tile", 1024)
+        if (type(head_tile) is not int or not 1 <= head_tile <= 64
+            or type(score_tile) is not int or score_tile <= 0 or score_tile % 16
+            or type(scan_tile) is not int or scan_tile <= 0):
+            raise ValueError(f"{label}: invalid head or indexer tile")
+        if (type(splits) is not int or splits < 0 or type(tile) is not int
+            or tile < 16 or tile % 16 or type(stages) is not int or stages < 1
+            or type(runtime_tiles) is not bool):
+            raise ValueError(f"{label}: invalid Attention geometry")
+        if implementation == DSA_MLA and (
+            splits == 0 or model["index_topk"] % (splits * tile)
+        ):
+            raise ValueError(f"{label}: Top-K must be divisible by splits × tile")
 
         inputs = fields(attention.get("inputs", {}), {"indices"}, label)
         source = number
@@ -74,5 +101,8 @@ def decoder_layers(specs, model):
             width = parameters.get("intermediate_size")
             if width is not None and (type(width) is not int or width <= 0 or width % 32):
                 raise ValueError(f"{label}: intermediate_size must be a positive multiple of 32")
-        layers[number] = DecoderLayer(number, source, ffn, splits, width)
+        layers[number] = DecoderLayer(
+            number, source, ffn, splits, width, implementation, tile, stages,
+            runtime_tiles, head_tile, score_tile, scan_tile,
+        )
     return layers

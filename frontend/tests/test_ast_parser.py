@@ -15,7 +15,7 @@ from parser import ast as A
 from parser.json_codec import dumps
 
 REFERENCE = SRC.parent / "asm/gemm/reference"
-GEMM = SRC.parent / "lib/linear/gemm_reference.flowir"
+GEMM = SRC.parent / "lib/linear/gemm_persistent.flowir"
 
 
 class ASTParserTests(unittest.TestCase):
@@ -28,16 +28,16 @@ class ASTParserTests(unittest.TestCase):
         )
         self.assertIs(type(prog.tensors[0]), A.Tensor)
         self.assertEqual(prog.tensors[0].shape, ("M", "K"))
-        self.assertEqual(prog.launches[0].implementation, "gemm_reference_flow")
-        self.assertEqual(prog.commands[1].after, ("e0",))
+        self.assertEqual(prog.launches[0].implementation, "gemm_persistent_flow")
+        self.assertEqual(prog.commands[-1].after, ("direct_done", "reduced"))
         flow = parser.parse_file(GEMM)
         self.assertIs(type(flow), A.FlowIR)
         self.assertEqual(flow.regions[0].inputs, ("A", "B"))
         self.assertEqual(flow.regions[0].outputs, ("C",))
         self.assertEqual(len(flow.regions[0].ops), 6)
-        self.assertEqual(flow.regions[0].config.tile_shape, (128, 256, 64))
+        self.assertEqual(flow.regions[0].config.tile_shape, ("%BM", "%BN", "%BK"))
         self.assertEqual(flow.regions[0].domain.pipeline.depth, 2)
-        self.assertEqual(flow.regions[0].ops[1].region.shape, (128, 64))
+        self.assertEqual(flow.regions[0].ops[1].region.shape, ("live_rows", "BK"))
         self.assertIs(type(flow.regions[0].ops[1].dependencies[0]), A.Dependency)
         self.assertEqual(flow.regions[0].ops[1].dependencies[0].source, "matmul")
         self.assertEqual(flow.regions[0].ops[3].operands[-1].iteration_delta, -1)
@@ -215,9 +215,11 @@ class ASTParserTests(unittest.TestCase):
     def test_canonical_ir_class_structural_roundtrip(self):
         prog = parser.parse_file(REFERENCE / "example.progir")
         flow = parser.parse_file(GEMM)
-        from compile import lower_flow
+        from compile import compile_program, lower_flow
 
-        arch = lower_flow(flow)
+        arch = lower_flow(
+            compile_program(REFERENCE / "two_gemms.progir", {"NUM_SMS": 1}, [GEMM])
+        )
         for obj in (prog, flow, arch):
             parsed = parser.parse(dumps(obj))
             self.assertIs(type(parsed), type(obj))
@@ -290,11 +292,11 @@ class ASTParserTests(unittest.TestCase):
             .replace("ab_stage", "staging")
             .replace("%k", "%reduction")
         )
-        text = text.replace("tile(128x256x64)", "tile(64x32x16)")
+        text = text.replace("tile(%BMx%BNx%BK)", "tile(64x32x16)")
         flow = parser.parse(text)
         self.assertEqual(flow.regions[0].config.tile_shape, (64, 32, 16))
         self.assertEqual(flow.regions[0].ops[1].id, "read_left")
-        self.assertEqual(flow.regions[0].ops[1].slot.buffer, "staging")
+        self.assertEqual(flow.regions[0].ops[0].slot.buffer, "staging")
         self.assertEqual(flow.regions[0].domain.pipeline.loop.variable, "reduction")
         self.assertEqual(parser.parse(parser.serialize(flow)), flow)
 

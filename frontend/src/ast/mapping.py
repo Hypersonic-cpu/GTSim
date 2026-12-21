@@ -9,6 +9,7 @@ from .schedule import ExecutorRole
 class Placement(str, Enum):
     ORDERED = "original"
     ROUND_ROBIN = "round_robin"
+    WORK_QUEUE = "work_queue"
 
 
 @dataclass(frozen=True)

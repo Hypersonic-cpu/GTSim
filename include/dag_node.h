@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace GTSim {
 
@@ -687,6 +688,7 @@ public:
     // above; the streaming builder installs a non-owning view instead.
     const TensorRegistry* tensor_registry_view{nullptr};
     std::unordered_map<int, CTAResources> cta_resources;
+    std::unordered_set<int> unassigned_ctas;
     std::vector<DAGNode*> nodes;
     std::unordered_map<int, DAGNode*> nodes_dict;
     std::unordered_map<std::string, DAGNode*> nodes_by_name;
@@ -771,6 +773,7 @@ public:
         nodes_dict.clear();
         nodes_by_name.clear();
         cta_resources.clear();
+        unassigned_ctas.clear();
         // A view is owned by the Program and may be reinstalled for the next
         // kernel.  Never retain it after a legacy DAG is cleared.
         tensor_registry_view = nullptr;

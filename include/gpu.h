@@ -123,7 +123,7 @@ public:
     }
 
     void
-    bind_core_graph(const DAG& graph,
+    bind_core_graph(const DAG& graph, std::deque<std::vector<DAGNode*>> pending_ctas,
                     const std::function<void(int, int)>& completion_observer,
                     const std::function<void(int, int)>& tma_issue_observer);
     void unbind_core_graph();
@@ -132,14 +132,18 @@ public:
 private:
     int core_threads_{1};
     bool independent_sms_{};
+    bool ordered_l2_admission_{};
     bool core_graph_bound_{};
     std::vector<SM*> kernel_sms_;
     std::vector<std::vector<int>> tma_issued_;
     const std::function<void(int, int)>* completion_observer_{};
     const std::function<void(int, int)>* tma_issue_observer_{};
 
+    std::deque<std::vector<DAGNode*>> pending_ctas_;
+
+    void dispatch_ctas(int current_cycle);
     void step_cores(int current_cycle);
-    void step_parallel_cores(int current_cycle, int threads);
+    void step_ordered_cores(int current_cycle, int threads);
 };
 
 } // namespace GTSim

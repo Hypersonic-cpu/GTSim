@@ -42,7 +42,7 @@ def audit(parameters):
         ):
             continue
         ctas = context.value(region.domain.loops[0].stop)
-        if region.origin in ("fa3_decode", "fa3_decode_split"):
+        if region.origin == "fa3_decode":
             query, key, value = region.tensors[:3]
             steps = [step for op in region.ops for step in op.steps]
             q = next(
@@ -65,13 +65,17 @@ def audit(parameters):
             )
             for cta in range(ctas):
                 scope = context.at({"cta": cta, "wave": 0}).materialize_constants()
-                request = cta // (parameters["HQ"] * parameters["S"])
-                head = (cta // parameters["S"]) % parameters["HQ"]
-                split = cta % parameters["S"]
-                kv_head = head // (parameters["HQ"] // parameters["HKV"])
+                group = parameters["HQ"] // parameters["HKV"]
+                heads_per_tile = args["R"]
+                tiles_per_head = (group + heads_per_tile - 1) // heads_per_tile
+                request, local = divmod(cta // args["S"], parameters["HKV"] * tiles_per_head)
+                kv_head, head_tile = divmod(local, tiles_per_head)
+                head = kv_head * group + head_tile * heads_per_tile
+                split = cta % args["S"]
+                kv_tile = args["TILE"]
                 length = parameters["CONTEXTS"][request] + 1
-                start = length * split // parameters["S"]
-                end = length * (split + 1) // parameters["S"]
+                start = length * split // args["S"]
+                end = length * (split + 1) // args["S"]
                 base = (sum(parameters["CONTEXTS"][:request]) + request) * parameters[
                     "HKV"
                 ] + kv_head * length
@@ -80,16 +84,16 @@ def audit(parameters):
                     0,
                 )
                 for iteration in range(
-                    (end - start + parameters["TILE"] - 1) // parameters["TILE"]
+                    (end - start + kv_tile - 1) // kv_tile
                 ):
                     point = scope.at({"k": iteration}).materialize_constants()
                     for step in (k, v):
                         assert tuple(
                             point.value(x.expression) for x in step.region.offsets
-                        ) == (base + start + iteration * parameters["TILE"], 0)
+                        ) == (base + start + iteration * kv_tile, 0)
                         assert tuple(point.value(x) for x in step.region.shape) == (
                             min(
-                                parameters["TILE"],
+                                kv_tile,
                                 end - start - iteration * parameters["TILE"],
                             ),
                             parameters["D"],

@@ -9,6 +9,8 @@ prog.program @fa3_decode_benchmark {
   static.param %NUM_SMS : index
   static.param %CONTEXTS : index_list
   static.let %PACK_GQA = 1
+  static.let %DECODE_R = %R if %PACK_GQA else 1
+  static.let %RUNTIME_TILES = 0
   static.let %STAGES = 2
   static.let %TARGET = 'sm90'
   static.let %QKV_DTYPE = 'bf16'
@@ -24,33 +26,23 @@ prog.program @fa3_decode_benchmark {
   prog.tensor @LSE : tensor<PART_ROWSx1xfp32> storage<HBM>
   prog.tensor @O : tensor<BxQWIDTHx%OUTPUT_DTYPE> storage<HBM>
   prog.stream @compute ordered {
-    static.if <%PACK_GQA> {
-      %Partial, %LSE, !split_done = prog.launch @packed_split
-          implementation<@fa3_gqa_decode_split_flow>
-          inputs[@Q,@K,@V] outputs[@Partial,@LSE]
-          attrs{B=%B,HQ=%HQ,HKV=%HKV,D=%D,S=%S,R=%R,TILE=%TILE,STAGES=%STAGES,CONTEXTS=%CONTEXTS,NUM_SMS=%NUM_SMS}
-      %O, !done = prog.launch @packed_combine
-          implementation<@fa3_gqa_combine_flow>
-          inputs[@Partial,@LSE] outputs[@O]
-          attrs{B=%B,HQ=%HQ,D=%D,S=%S,NUM_SMS=%NUM_SMS}
-    }
-    static.elif <%S > 1> {
-      %Partial, %LSE, !legacy_split_done = prog.launch @legacy_split
-          implementation<@fa3_decode_split_flow>
-          inputs[@Q,@K,@V] outputs[@Partial,@LSE]
-          attrs{B=%B,HQ=%HQ,HKV=%HKV,D=%D,S=%S,TILE=%TILE,CONTEXTS=%CONTEXTS,NUM_SMS=%NUM_SMS}
-      %O, !legacy_done = prog.launch @legacy_combine
-          implementation<@fa3_combine_flow>
-          inputs[@Partial,@LSE] outputs[@O]
-          attrs{B=%B,HQ=%HQ,D=%D,S=%S,NUM_SMS=%NUM_SMS}
+    static.if <%S > 1> {
+      %Partial, %LSE, !split_attention_done = prog.launch @fa3_decode_split
+          implementation<@fa3_decode_flow>
+          inputs[@Q, @K, @V] outputs[@Partial, @LSE]
+          attrs{B=%B, HQ=%HQ, HKV=%HKV, D=%D, S=%S, R=%DECODE_R, TILE=%TILE, STAGES=%STAGES, CONTEXTS=%CONTEXTS, NUM_SMS=%NUM_SMS, RUNTIME_TILES=%RUNTIME_TILES}
+      %O, !attention_done = prog.launch @fa3_combine
+          implementation<@attention_split_kv_reduce_flow>
+          inputs[@Partial, @LSE] outputs[@O]
+          attrs{B=%B, HQ=%HQ, D=%D, S=%S, NUM_SMS=%NUM_SMS}
     }
     static.else {
-      %O, !legacy_direct_done = prog.launch @legacy_direct
+      %O, !direct_attention_done = prog.launch @fa3_decode
           implementation<@fa3_decode_flow>
-          inputs[@Q,@K,@V] outputs[@O]
-          attrs{B=%B,HQ=%HQ,HKV=%HKV,D=%D,S=%S,TILE=%TILE,CONTEXTS=%CONTEXTS,NUM_SMS=%NUM_SMS}
+          inputs[@Q, @K, @V] outputs[@O]
+          attrs{B=%B, HQ=%HQ, HKV=%HKV, D=%D, S=%S, R=%DECODE_R, TILE=%TILE, STAGES=%STAGES, CONTEXTS=%CONTEXTS, NUM_SMS=%NUM_SMS, RUNTIME_TILES=%RUNTIME_TILES}
     }
-    prog.synchronize @compute after[!done,!legacy_done,!legacy_direct_done]
+    prog.synchronize @compute after[!attention_done,!direct_attention_done]
   }
-  prog.return @O after[!done,!legacy_done,!legacy_direct_done]
+  prog.return @O after[!attention_done,!direct_attention_done]
 }

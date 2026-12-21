@@ -66,6 +66,7 @@ _FUNCTIONS = {
     "bisect_right": bisect_right,
     "index_of": lambda xs, v: xs.index(v),
     "iota": lambda n: tuple(range(n)),
+    "repeat": lambda value, count: (value,) * count,
     "vquotient": lambda xs, n: tuple(v // n for v in xs),
     "inverse_permutation": lambda xs: tuple(sorted(range(len(xs)), key=xs.__getitem__)),
     "ilog2": lambda n: math.ceil(math.log2(n)),

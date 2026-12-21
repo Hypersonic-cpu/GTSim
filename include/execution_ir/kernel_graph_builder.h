@@ -55,7 +55,7 @@ private:
     KernelHeader header_;
     std::unique_ptr<DAG> dag_;
     std::vector<int> tensor_ids_;
-    std::vector<int> cta_sms_;
+    std::vector<std::optional<int>> cta_sms_;
     std::vector<int> cta_warps_;
     std::vector<int> warp_bases_;
     std::vector<int> sm_next_subpartition_;

@@ -138,23 +138,12 @@ public:
         }
         subpartition_id = sp_id;
 
-        for (auto* node : nodes) {
-            node_dict[node->id] = node;
-            scheduler_warp[node->warp_id].push_back(node);
-            if (node->remaining_deps == 0) {
-                ready_warp[node->warp_id].push_back(node);
-            }
-        }
-
-        // Build TB-to-warps mapping for event-driven residency tracking
-        for (int warp_id = 0; warp_id < scheduler_warp_num; ++warp_id) {
-            if (!scheduler_warp[warp_id].empty()) {
-                // All nodes in a warp belong to the same TB - check first node
-                int tb_id = scheduler_warp[warp_id][0]->thread_block_id;
-                tb_to_warps[tb_id].push_back(warp_id);
-            }
-        }
+        for (auto* node : nodes) register_node(node);
+        for (auto& entry : tb_to_warps)
+            std::sort(entry.second.begin(), entry.second.end());
     }
+
+    void register_node(DAGNode* node);
 
     // Event-driven residency updates: called when a TB is dispatched to this SM
     void on_tb_dispatch(int tb_id) {

@@ -18,6 +18,7 @@ from .graph import ExecutionResource
 
 
 class NativeOpcode(str, Enum):
+    ASYNC_LOAD = "cp.dram2sram"
     TMA_LOAD = "cp.dram2sram_tma"
     MATRIX = "wgmma.m64n64k16"
     SHARED_STORE = "st.reg2sram"
@@ -112,7 +113,7 @@ class ArchRegion(Header):
     dependency_rules: tuple[DependencyRule, ...]
     static_ifs: tuple[StaticIf, ...]
     cta_variable: str
-    sm: IndexExpr
+    sm: IndexExpr | None
     after: tuple[str, ...]
     origin: str | None
 

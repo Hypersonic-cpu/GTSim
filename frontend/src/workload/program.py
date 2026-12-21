@@ -8,6 +8,7 @@ class Program:
         self.tensors = {}
         self.roles = {}
         self.launches = []
+        self.attention_work_items = {}
 
     def parameter(self, name, dtype, value):
         self.parameters[name] = (dtype, value)

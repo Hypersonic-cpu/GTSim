@@ -6,6 +6,10 @@ from .hopper import index, dimension
 
 def select_vector(op, flow):
     steps = []
+    copy_warp = next(
+        (argument.expression for argument in op.static_args if argument.id == "copy_warp"),
+        flow.config.producer_warp,
+    )
     compute_executor = (
         index("%executor")
         if any(loop.variable == "executor" for loop in op.iterations)
@@ -40,7 +44,7 @@ def select_vector(op, flow):
             )
         else:
             opcode, resource, inputs = (
-                A.NativeOpcode.TMA_LOAD,
+                A.NativeOpcode.ASYNC_LOAD if "async_copy" in op.capabilities else A.NativeOpcode.TMA_LOAD,
                 A.ExecutionResource.LOAD,
                 (),
             )
@@ -48,7 +52,7 @@ def select_vector(op, flow):
             A.NativeStep(
                 opcode,
                 resource,
-                index(flow.config.producer_warp),
+                index(copy_warp),
                 op.iterations,
                 op.region,
                 dtype,

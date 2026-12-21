@@ -70,14 +70,16 @@ static int requested_core_threads() {
     return threads;
 }
 
-static bool can_step_sms_independently(const DAG& graph) {
+static bool has_sm_local_dependencies(const DAG& graph) {
     for (const auto* node : graph.nodes) {
-        // Legacy DRAM operations enqueue on L2 from the subpartition.
-        // TCGEN05 MMA can access shared TMEM rendezvous state.
-        if (is_l2_dram_op(node) || node->op_type == OpType::TCGEN05_MMA ||
-            node->sm_id < 0)
+        const bool runtime_dispatch = graph.unassigned_ctas.contains(node->thread_block_id);
+        if (node->op_type == OpType::TCGEN05_MMA ||
+            (!runtime_dispatch && node->sm_id < 0))
             return false;
-        const auto on_same_sm = [node](const auto* child) {
+
+        const auto on_same_sm = [&](const DAGNode* child) {
+            if (runtime_dispatch || graph.unassigned_ctas.contains(child->thread_block_id))
+                return child->thread_block_id == node->thread_block_id;
             return child->sm_id == node->sm_id;
         };
         if (!std::ranges::all_of(node->children, on_same_sm) ||
@@ -88,16 +90,20 @@ static bool can_step_sms_independently(const DAG& graph) {
 }
 
 void GPU::bind_core_graph(
-    const DAG& graph, const std::function<void(int, int)>& completion_observer,
+    const DAG& graph, std::deque<std::vector<DAGNode*>> pending_ctas,
+    const std::function<void(int, int)>& completion_observer,
     const std::function<void(int, int)>& tma_issue_observer) {
     core_threads_ = requested_core_threads();
     core_graph_bound_ = true;
     kernel_sms_.clear();
+    const bool sm_local = !noc && has_sm_local_dependencies(graph);
+    ordered_l2_admission_ = sm_local && std::ranges::any_of(graph.nodes, is_l2_dram_op);
+    pending_ctas_ = std::move(pending_ctas);
+    dispatch_ctas(0);
     for (auto* sm : sms)
         if (!sm->all_tb_ids.empty()) kernel_sms_.push_back(sm);
-    independent_sms_ = core_threads_ > 1 && kernel_sms_.size() >= 8 && !noc &&
-                       can_step_sms_independently(graph);
-    tma_issued_.resize(independent_sms_ ? kernel_sms_.size() : 0);
+    independent_sms_ = sm_local && core_threads_ > 1 && kernel_sms_.size() >= 8;
+    tma_issued_.resize(independent_sms_ || ordered_l2_admission_ ? kernel_sms_.size() : 0);
     completion_observer_ = &completion_observer;
     tma_issue_observer_ = &tma_issue_observer;
 }
@@ -105,48 +111,69 @@ void GPU::bind_core_graph(
 void GPU::unbind_core_graph() {
     core_graph_bound_ = false;
     independent_sms_ = false;
+    ordered_l2_admission_ = false;
     kernel_sms_.clear();
     tma_issued_.clear();
+    pending_ctas_.clear();
     completion_observer_ = nullptr;
     tma_issue_observer_ = nullptr;
 }
 
+void GPU::dispatch_ctas(int current_cycle) {
+    if (pending_ctas_.empty()) return;
+    for (auto* sm : sms) {
+        if (!sm->can_claim_cta(current_cycle)) continue;
+        sm->dispatch_unassigned_cta(pending_ctas_.front(), *node_id_to_sm);
+        pending_ctas_.pop_front();
+        if (pending_ctas_.empty()) return;
+    }
+}
+
 void GPU::step_cores(int current_cycle) {
-    const auto& cores = core_graph_bound_ ? kernel_sms_ : sms;
-    if (independent_sms_ && !*completion_observer_ && !*tma_issue_observer_) {
-        const int threads =
-            std::min(core_threads_, static_cast<int>(cores.size() / 4));
-        step_parallel_cores(current_cycle, threads);
+    dispatch_ctas(current_cycle);
+    const bool parallel =
+        independent_sms_ && !*completion_observer_ && !*tma_issue_observer_;
+    if (parallel || ordered_l2_admission_) {
+        const int threads = parallel
+            ? std::min(core_threads_, static_cast<int>(kernel_sms_.size()))
+            : 1;
+        step_ordered_cores(current_cycle, threads);
         return;
     }
+    const auto& cores = core_graph_bound_ ? kernel_sms_ : sms;
     for (auto* sm : cores) sm->step(current_cycle, l2);
 }
 
-void GPU::step_parallel_cores(int current_cycle, int threads) {
-    // All shared L2 admissions stay ordered by SM. Newly enqueued TMA work
-    // from the local step cannot request L2 until the next tick.
+void GPU::step_ordered_cores(int current_cycle, int threads) {
     const auto count = static_cast<int>(kernel_sms_.size());
     for (int i = 0; i < count; ++i)
         tma_issued_[i] = kernel_sms_[i]->tma->step(current_cycle, l2);
 
+    const auto step_sm = [&](int index) {
+        kernel_sms_[index]->step(current_cycle, l2, nullptr,
+                                 std::move(tma_issued_[index]), ordered_l2_admission_);
+    };
+    if (threads == 1) {
+        for (int i = 0; i < count; ++i) step_sm(i);
+    } else {
 #ifdef _OPENMP
-    std::exception_ptr failure;
+        std::exception_ptr failure;
 #pragma omp parallel for num_threads(threads) schedule(static)
-    for (int i = 0; i < count; ++i) {
-        try {
-            kernel_sms_[i]->step(current_cycle, l2, nullptr,
-                                 std::move(tma_issued_[i]));
-        } catch (...) {
+        for (int i = 0; i < count; ++i) {
+            try {
+                step_sm(i);
+            } catch (...) {
 #pragma omp critical(gtsim_core_exception)
-            {
-                if (!failure) failure = std::current_exception();
+                {
+                    if (!failure) failure = std::current_exception();
+                }
             }
         }
-    }
-    if (failure) std::rethrow_exception(failure);
-#else
-    (void)threads;
+        if (failure) std::rethrow_exception(failure);
 #endif
+    }
+    if (ordered_l2_admission_)
+        for (auto* sm : kernel_sms_) sm->submit_l2_requests(current_cycle, l2);
 }
 
 void GPU::step(int current_cycle) {

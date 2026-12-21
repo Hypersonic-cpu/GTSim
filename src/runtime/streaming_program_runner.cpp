@@ -154,13 +154,19 @@ void measure_kernel(
         cta_sms.try_emplace(node->thread_block_id, node->sm_id);
         const bool load = node->op_type == OpType::CP_DRAM2SRAM_TMA;
         const bool store = node->op_type == OpType::CP_SRAM2DRAM_TMA;
+        const bool async_load = node->op_type == OpType::CP_DRAM2SRAM;
         if (load) ++timing.tma_load_operations;
         if (store) ++timing.tma_store_operations;
         if (node->op_type == OpType::WGMMA) ++timing.wgmma_warp_operations;
-        if (load || store) {
+        if (load || store || async_load) {
             const auto bytes = std::uint64_t(node->tile.element_count()) *
                                bytes_per_element(node->data_type);
-            (load ? timing.tma_load_bytes : timing.tma_store_bytes) += bytes;
+            if (async_load) {
+                ++timing.async_load_operations;
+                timing.async_load_bytes += bytes;
+            } else {
+                (load ? timing.tma_load_bytes : timing.tma_store_bytes) += bytes;
+            }
             for (const auto& [prefix, samples] : memory_prefixes) {
                 if (node->name.starts_with(prefix)) {
                     samples->push_back({

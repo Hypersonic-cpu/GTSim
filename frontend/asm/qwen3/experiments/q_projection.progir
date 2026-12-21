@@ -2,6 +2,7 @@ prog.program @q_projection {
   static.param %BN : index
   static.param %BK : index
   static.param %SPLIT_K : index
+  static.let %TASK_ORDER = []
   static.let %N = 8192
       %K = 4096
       %NUM_SMS = 132
@@ -12,19 +13,19 @@ prog.program @q_projection {
   prog.stream @compute ordered {
     static.if <%SPLIT_K == 1> {
       %Q, !q_done = prog.launch @q_gemm
-          implementation<@q_gemm_ws>
+          implementation<@gemm_persistent_flow>
           inputs[@X_norm, @W_q] outputs[@Q]
-          attrs{N=%N, K=%K, NUM_SMS=%NUM_SMS, BN=%BN, BK=%BK, SPLIT_K=%SPLIT_K}
+          attrs{M=1, N=%N, K=%K, NUM_SMS=%NUM_SMS, BM=64, BN=%BN, BK=%BK, SPLIT_K=%SPLIT_K, INPUT_DTYPE="bf16", TASK_ORDER=%TASK_ORDER}
     }
     static.else {
       %Partial, !gemm_done = prog.launch @q_gemm_partial
-          implementation<@q_gemm_ws>
+          implementation<@gemm_persistent_flow>
           inputs[@X_norm, @W_q] outputs[@Partial]
-          attrs{N=%N, K=%K, NUM_SMS=%NUM_SMS, BN=%BN, BK=%BK, SPLIT_K=%SPLIT_K}
+          attrs{M=1, N=%N, K=%K, NUM_SMS=%NUM_SMS, BM=64, BN=%BN, BK=%BK, SPLIT_K=%SPLIT_K, INPUT_DTYPE="bf16", TASK_ORDER=%TASK_ORDER}
       %Q, !reduce_done = prog.launch @q_split_reduce
-          implementation<@q_split_reduce_flow>
+          implementation<@gemm_split_reduce_flow>
           inputs[@Partial] outputs[@Q]
-          attrs{N=%N, NUM_SMS=%NUM_SMS, SPLIT_K=%SPLIT_K}
+          attrs{M=1, N=%N, NUM_SMS=%NUM_SMS, SPLIT_K=%SPLIT_K, OUTPUT_DTYPE="bf16"}
     }
     prog.synchronize @compute after[!q_done, !reduce_done]
   }

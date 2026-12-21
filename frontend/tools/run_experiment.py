@@ -42,9 +42,10 @@ def layer_metadata(layer_plan):
     }
 
 
-def trace_window(options, inputs):
+def trace_window(options, inputs, layer_specs=None):
     from workload.glm5 import assemble, checkpoint_layers, read_routes
     from workload.glm5_trace import load_model, load_trace, sha256
+    from workload.layers import MOE_FFN, decoder_layers
 
     options = mapping(
         options,
@@ -63,7 +64,7 @@ def trace_window(options, inputs):
     )
     inputs = mapping(inputs, "inputs", {"attention_selection", "expert_routing"})
     files = {}
-    for name in ("attention_selection", "expert_routing"):
+    for name in inputs:
         spec = mapping(inputs[name], name, {"provider", "path"})
         if spec.get("provider") != "trace":
             raise ValueError(f"{name} requires a trace provider for glm5.trace_window")
@@ -72,8 +73,8 @@ def trace_window(options, inputs):
     model_path = Path(options["model"])
     model = load_model(model_path)
     trace = load_trace(files["attention_selection"], model)
-    first = options["first_layer"]
-    count = options["layers"]
+    first = options.get("first_layer", 0)
+    count = options.get("layers", 1)
     row = options.get("first_row", 0)
     queries = options["queries"]
     sms = options["sms"]
@@ -82,9 +83,14 @@ def trace_window(options, inputs):
         raise ValueError("layer, row, query, split and SM counts must be integers")
     if min(first, row) < 0 or min(count, queries, sms) <= 0:
         raise ValueError("layer and row starts must be nonnegative and counts positive")
-    layers = list(range(first, first + count))
-    routes, _ = read_routes(files["expert_routing"], model, layers, row, queries)
-    resolved_layers = checkpoint_layers(model, layers, splits)
+    if layer_specs is None:
+        layers = list(range(first, first + count))
+        resolved_layers = checkpoint_layers(model, layers, splits)
+    else:
+        resolved_layers = decoder_layers(layer_specs, model)
+        layers = list(resolved_layers)
+    routed = [layer for layer, spec in resolved_layers.items() if spec.ffn == MOE_FFN]
+    routes = read_routes(files["expert_routing"], model, routed, row, queries)[0] if routed else {}
     program, output = assemble(
         model,
         trace,
@@ -131,6 +137,7 @@ def trace_window(options, inputs):
             "input_sha256": {name: sha256(path) for name, path in files.items()},
             "layers": layers,
             "positions": params["POSITIONS"],
+            "attention_work_items": program.attention_work_items,
             "selection_records": selected,
             **layer_metadata(resolved_layers),
         },
@@ -163,6 +170,7 @@ def decoder(options, inputs, execution, layer_specs=None, index_key_alignment=1)
             "phase",
             "batch_size",
             "initial_context_length",
+            "initial_context_lengths",
             "steps",
             "layer_count",
         },
@@ -210,7 +218,13 @@ def decoder(options, inputs, execution, layer_specs=None, index_key_alignment=1)
     if layer_plan is None:
         layer_plan = checkpoint_layers(model, layers)
     sms = options["sms"]
-    history = execution["initial_context_length"]
+    if ("initial_context_length" in execution) == ("initial_context_lengths" in execution):
+        raise ValueError("set one of initial_context_length and initial_context_lengths")
+    lengths = execution.get("initial_context_lengths")
+    if lengths is not None and (not isinstance(lengths, list) or len(lengths) != requests
+                                or not lengths or any(type(n) is not int or n < 1 for n in lengths)):
+        raise ValueError("initial_context_lengths requires one positive integer per request")
+    history = max(lengths) if lengths is not None else execution["initial_context_length"]
     scans, refinement = selector["scans"], selector["refinement"]
     if (
         any(
@@ -253,7 +267,7 @@ def decoder(options, inputs, execution, layer_specs=None, index_key_alignment=1)
         layout,
         index_layout,
         sms,
-        history=history,
+        history=lengths if lengths is not None else history,
         requests=requests,
         steps=steps,
         providers=providers,
@@ -273,6 +287,8 @@ def decoder(options, inputs, execution, layer_specs=None, index_key_alignment=1)
             "model_sha256": sha256(model_path),
             "layers": layers,
             "positions": list(range(history, history + steps)),
+            "initial_context_lengths": lengths or [history] * requests,
+            "attention_work_items": program.attention_work_items,
             "selection_records": selected,
             "input_sha256": input_hashes,
             "selector_cost": selector,
@@ -376,7 +392,7 @@ def main():
                         "a trace window defines its execution through parameters"
                     )
                 generated, parameters, roles, workload = trace_window(
-                    parameters, config.get("inputs", {})
+                    parameters, config.get("inputs", {}), software.get("layers")
                 )
             elif software["builder"] in {
                 "glm5.synthetic_decode",
@@ -536,7 +552,7 @@ def main():
         role = {"indexer_read": "index_key_history", "main_kv_read": "main_kv_history"}
         command.extend(["--ideal-read-role", role[args.oracle]])
     if measure_selector and args.oracle is None:
-        for operation in ("topk_out", "kv_row", "new_row"):
+        for operation in ("topk_out", "kv_row", "new_row", "cached", "staged"):
             command.extend(["--measure-memory-operation", operation])
     if workload.get("index_sources"):
         context_file = args.out / "hbf_read_contexts.json"

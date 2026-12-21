@@ -1,6 +1,7 @@
 """Independent checks of schedule instantiation, branching and composition."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -21,13 +22,13 @@ def build(program=None, sms=1):
     return compile_program(
         program or REFERENCE / "two_gemms.progir",
         {"NUM_SMS": sms},
-        [SRC.parent / "lib/linear/gemm_reference.flowir"],
+        [SRC.parent / "lib/linear/gemm_persistent.flowir"],
     )
 
 
 class ProgramToFlowTests(unittest.TestCase):
     def test_duplicate_library_symbols_report_both_paths(self):
-        kernel = SRC.parent / "lib/linear/gemm_reference.flowir"
+        kernel = SRC.parent / "lib/linear/gemm_persistent.flowir"
         with TemporaryDirectory() as temp:
             duplicate = Path(temp) / "duplicate.flowir"
             duplicate.write_text(kernel.read_text())
@@ -46,10 +47,10 @@ class ProgramToFlowTests(unittest.TestCase):
         first, second = flow.regions
         self.assertEqual(first.after, ())
         self.assertEqual(second.after, ("first",))
-        self.assertEqual((first.origin, second.origin), ("gemm_reference",) * 2)
+        self.assertEqual((first.origin, second.origin), ("gemm_persistent",) * 2)
         self.assertEqual(tuple(len(r.ops) for r in flow.regions), (6, 6))
-        self.assertEqual(first.domain.pipeline.loop.stop, "ceildiv(%K,64)")
-        self.assertEqual(second.domain.pipeline.loop.stop, "ceildiv(%K,64)")
+        self.assertEqual(first.domain.pipeline.loop.stop, "%k_count")
+        self.assertEqual(second.domain.pipeline.loop.stop, "%k_count")
         self.assertEqual(
             dict((v.id, v.expression) for v in first.static.arguments)["K"], "192"
         )
@@ -133,6 +134,47 @@ class ProgramToFlowTests(unittest.TestCase):
         )
         self.assertTrue(any(region.static_ifs for region in flow.regions))
         self.assertEqual(parse(serialize(flow)), flow)
+
+    def test_persistent_split_k_covers_tail_tiles_and_reduces_all_partials(self):
+        flow = compile_program(
+            REFERENCE / "example.progir",
+            dict(M=129, N=256, K=384, BM=64, BN=128, NUM_SMS=5, SPLIT_K=2),
+            (SRC.parent / "lib/linear").glob("gemm_*.flowir"),
+        )
+        arch = lower_flow(flow)
+        root = bound_resolver(arch.static, Resolver(EMPTY, {}))
+        active = tuple(
+            region for region in arch.regions
+            if bound_resolver(region.static, root).value("%__program_guard")
+        )
+        self.assertEqual([region.symbol for region in active], ["gemm_partial", "gemm_reduce"])
+        tensors, _, ops = expand_arch(replace(arch, regions=active))
+        tensor_ids = {t.name: t.id for t in tensors}
+        partials = [
+            op for op in ops
+            if op.tensor == tensor_ids["Partial"] and op.opcode == A.NativeOpcode.TMA_STORE.value
+        ]
+        self.assertEqual({op.cta for op in partials}, set(range(5)))
+        self.assertEqual(len(partials), 24)
+        self.assertEqual(
+            {op.tile for op in partials},
+            {
+                (split * 129 + row, col, min(64, 129 - row), 64)
+                for split in range(2) for row in (0, 64, 128) for col in (0, 64, 128, 192)
+            },
+        )
+        self.assertTrue(all(op.dtype == A.DataType.FP32 for op in partials))
+
+        reads = {
+            op.id: op for op in ops
+            if op.tensor == tensor_ids["Partial"] and op.opcode == A.NativeOpcode.TMA_LOAD.value
+        }
+        reductions = [op for op in ops if op.opcode == A.NativeOpcode.REDUCE_SUM.value]
+        self.assertEqual(len(reductions), 129 * 4)
+        for op in reductions:
+            tiles = sorted(reads[dep].tile for dep in op.after_complete)
+            (row, col, _, _), (other_row, other_col, _, _) = tiles
+            self.assertEqual((other_row, other_col), (row + 129, col))
 
     def test_generic_expression_folding_and_constraints(self):
         declarations = A.StaticDeclarations(

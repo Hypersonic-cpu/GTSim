@@ -31,7 +31,7 @@ class KernelTensor:
 @dataclass(frozen=True)
 class CTA:
     id: int
-    sm: int
+    sm: int | None
     warps: int
     shared_bytes: int
     register_bytes: int

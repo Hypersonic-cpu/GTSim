@@ -1,0 +1,37 @@
+flow.kernel @gemm_split_reduce_flow schedule<explicit> target<sm90> origin<@gemm_split_reduce> inputs[@Partial] outputs[@C] {
+  static.param %M : index range[1, *]
+  static.param %N : index range[1, *]
+  static.param %NUM_SMS : index range[1, *]
+  static.param %SPLIT_K : index range[1, *]
+  static.let %columns = 64
+      %n_tiles = ceildiv(%N,%columns)
+      %ctas = %M*%n_tiles
+      %row = floordiv(%cta,%n_tiles)
+      %offset = (%cta mod %n_tiles)*%columns
+      %partial_rows = %SPLIT_K*%M
+      %load_rows = 1 if %M > 1 else %SPLIT_K
+      %load_count = %SPLIT_K if %M > 1 else 1
+      %scratch = %SPLIT_K*%columns*4+%columns*2
+  static.require <%N divisible_by 64, %load_rows <= 256, %scratch <= 227*1024, %OUTPUT_DTYPE == "fp16" or %OUTPUT_DTYPE == "bf16">
+  flow.tensor @Partial : tensor<partial_rowsxNxfp32, row_major>
+  flow.tensor @C : tensor<MxNx%OUTPUT_DTYPE, row_major>
+  flow.schedule_config tile(1x64x1) stages(1)
+      warps(4) consumer_warps(1) producer_warp(0) warpgroup(4)
+      matrix_tile(64x64x16)
+  flow.loop @cta %cta = 0 to %ctas step 1
+  flow.loop @wave %wave = 0 to 1 step 1
+  flow.executor %producer role<producer> organization<independent>
+  flow.executor %matrix role<matrix> organization<cooperative>
+  flow.buffer %scratch slots(1) access<read_write> : bytes_per_slot<%scratch>
+  flow.pipeline @reduce %k = 0 to 1 step 1 depth(1) generation_counts_per_wave[1] {
+    %load, !read = flow.load_async @load @Partial[%split*%M+%row, %offset]<load_rowsx64> by %producer : tensor<load_rowsx64xfp32> scope<pipeline> iterate<%split = 0 to %load_count>
+    %sum = flow.compute @sum opcode<reduce_sum> reads[%load] after[@load.complete:data] : tensor<1x64xfp32> work<SPLIT_Kx64>
+    %cast = flow.compute @cast opcode<simd.cast> reads[%sum] after[@sum.complete:data] : tensor<1x64x%OUTPUT_DTYPE>
+  }
+  !written = flow.store_async @store reads[%cast] cast<%OUTPUT_DTYPE> to @C[%row, %offset]<1x64> by %producer after[@cast.complete:data] scope<epilogue>
+}
+mapping.program @gemm_split_reduce_mapping flow<@gemm_split_reduce_flow> target<sm90> placement<round_robin> {
+  map.execute @producer capability<bulk_copy> -> @TMA
+  map.execute @matrix capability<matrix.mma> -> @WGMMA
+  map.store @scratch -> @SMEM
+}

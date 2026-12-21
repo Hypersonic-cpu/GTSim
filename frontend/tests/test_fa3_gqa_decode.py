@@ -34,9 +34,9 @@ class PackedDecodeTests(unittest.TestCase):
     def test_program_overrides_packed_default_and_stage_count(self):
         legacy = attention_arch(PACK_GQA=0)
         self.assertEqual([region.symbol for region in legacy.regions],
-                         ["legacy_split", "legacy_combine"])
+                         ["fa3_decode_split", "fa3_combine"])
         direct = attention_arch(PACK_GQA=0, S=1)
-        self.assertEqual([region.symbol for region in direct.regions], ["legacy_direct"])
+        self.assertEqual([region.symbol for region in direct.regions], ["fa3_decode"])
         packed = attention_arch(STAGES=3)
         self.assertEqual(packed.regions[0].domain.pipeline.depth, 3)
 
@@ -53,8 +53,8 @@ class PackedDecodeTests(unittest.TestCase):
                                       R=packed, QKV_DTYPE=dtype, OUTPUT_DTYPE=dtype)
                 tensors, ctas, ops = expand_arch(arch)
                 names = {tensor.id: tensor.name for tensor in tensors}
-                split_ops = [op for op in ops if op.name.startswith("packed_split_")]
-                combine_ops = [op for op in ops if op.name.startswith("packed_combine_")]
+                split_ops = [op for op in ops if op.name.startswith("fa3_decode_split_")]
+                combine_ops = [op for op in ops if op.name.startswith("fa3_combine_")]
                 group, qblocks = hq // hkv, (hq // hkv + packed - 1) // packed
                 self.assertEqual(len(ctas), len(lengths) * (hkv * qblocks * s + hq))
                 by_cta = {}

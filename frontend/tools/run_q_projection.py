@@ -36,8 +36,11 @@ MEMORIES = {
 def compile_case(schedule, hardware, *, diagnostic=None, memory=None):
     source = parse_file(SOURCE)
     params = dict(BN=schedule.bn, BK=schedule.bk, SPLIT_K=schedule.split_k)
+    params["TASK_ORDER"] = [
+        tile * schedule.split_k + split for split, tile in schedule.tasks
+    ]
     params.update(diagnostic or {})
-    flow = compile_program(SOURCE, params, LIBRARY.rglob("q_*.flowir"))
+    flow = compile_program(SOURCE, params, (LIBRARY / "linear").glob("gemm_*.flowir"))
     flow = specialize_q_projection(flow, schedule, hbf=hardware == "4f1m")
     arch = lower_flow(flow)
     root = bound_resolver(flow.static, Resolver(EMPTY, {})).materialize_constants()
@@ -117,7 +120,7 @@ def validate_native_contract(arch, tensors, root, schedule):
             col = point.value("%column")
             first = point.at(dict(k=0)).value("%k_row")
             last = point.at(dict(k=iterations - 1)).value("%k_row")
-            if (point.value("%s"), col, first, last + schedule.bk) != (
+            if (point.value("%split"), col, first, last + schedule.bk) != (
                 split_id,
                 tile_id * schedule.bn,
                 split_id * k // schedule.split_k,
@@ -132,7 +135,7 @@ def validate_native_contract(arch, tensors, root, schedule):
     if len(visits) != len(schedule.tasks):
         raise ValueError("incorrect persistent CTA coverage")
     for region in arch.regions:
-        resolver = region_resolver(arch, region)
+        resolver = region_resolver(arch, region).at(dict(cta=0, wave=0))
         for op in region.ops:
             for step in op.steps:
                 if step.opcode not in (

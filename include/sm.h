@@ -52,6 +52,10 @@ public:
         tb_remaining_count; // Remaining nodes per TB (for fast completion check)
     std::vector<int>
         node_id_to_tb_id; // Direct mapping: node ID → TB ID (O(1) lookup)
+private:
+    void dispatch_cta(int tb_id);
+
+public:
     int block_schedule_latency_cycles; // Delay before scheduling next TB after completion
 
     SM(int id, int warp_count, int tensor_throughput, int simd_throughput,
@@ -133,6 +137,9 @@ public:
 
     // Dispatch the next waiting TB from the queue
     bool dispatch_next_tb(int current_cycle);
+    bool can_claim_cta(int current_cycle) const;
+    void dispatch_unassigned_cta(const std::vector<DAGNode*>& nodes,
+                                 std::vector<int>& node_id_to_sm);
 
     // Check if a TB is currently resident
     bool is_tb_resident(int tb_id) const {
@@ -144,9 +151,11 @@ public:
     // not owned by this SM's subpartitions are appended there (for NoC routing).
     void step(int current_cycle, L2Cache* l2,
               std::vector<int>* unhandled_sram_completions = nullptr,
-              std::optional<std::vector<int>> tma_issued = std::nullopt);
+              std::optional<std::vector<int>> tma_issued = std::nullopt,
+              bool defer_l2_admission = false);
 
     void on_node_complete(int node_id);
+    void submit_l2_requests(int current_cycle, L2Cache* l2);
 
     void set_node_to_sp_map(std::vector<Subpartition*>* map) {
         node_id_to_sp = map;

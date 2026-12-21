@@ -48,14 +48,7 @@ void SM::initialize_tb_scheduler(const std::vector<DAGNode*>& all_nodes) {
     for (int tb_id : all_tb_ids) {
         if (admission_open && dispatched < max_resident_tbs &&
             can_admit(tb_id)) {
-            reserve_cta(tb_id, 1);
-            resident_tb_ids.insert(tb_id);
-
-            // Notify all subpartitions about TB dispatch (event-driven)
-            for (auto* sp : sps) {
-                sp->sp_scheduler->on_tb_dispatch(tb_id);
-            }
-
+            dispatch_cta(tb_id);
             dispatched++;
         } else {
             admission_open = false;
@@ -91,15 +84,45 @@ bool SM::dispatch_next_tb(int current_cycle) {
 
     int next_tb = waiting_tb_queue.front();
     waiting_tb_queue.pop();
-    reserve_cta(next_tb, 1);
-    resident_tb_ids.insert(next_tb);
-
-    // Notify all subpartitions about TB dispatch (event-driven)
-    for (auto* sp : sps) {
-        sp->sp_scheduler->on_tb_dispatch(next_tb);
-    }
-
+    dispatch_cta(next_tb);
     return true;
+}
+
+void SM::dispatch_cta(int tb_id) {
+    reserve_cta(tb_id, 1);
+    resident_tb_ids.insert(tb_id);
+    for (auto* scheduler : sp_schedulers) scheduler->on_tb_dispatch(tb_id);
+}
+
+bool SM::can_claim_cta(int current_cycle) const {
+    return resident_tb_ids.empty() && waiting_tb_queue.empty() &&
+           (tb_dispatch_ready.empty() || current_cycle >= tb_dispatch_ready.front());
+}
+
+void SM::dispatch_unassigned_cta(const std::vector<DAGNode*>& nodes,
+                                 std::vector<int>& node_id_to_sm) {
+    const int tb_id = nodes.front()->thread_block_id;
+    if (!can_admit(tb_id))
+        throw std::invalid_argument("CTA exceeds SM resources");
+
+    all_tb_ids.insert(tb_id);
+    tb_dispatch_ready.clear();
+    tb_remaining_count[tb_id] = static_cast<int>(nodes.size());
+    node_id_to_tb_id.resize(
+        std::max(node_id_to_tb_id.size(), static_cast<std::size_t>((*std::ranges::max_element(nodes, {}, &DAGNode::id))->id) + 1), -1);
+    for (auto* node : nodes) {
+        node->sm_id = sm_id;
+        auto* sp = sps[node->warp_id % sps.size()];
+        (*node_id_to_sp)[node->id] = sp;
+        node_id_to_sm[node->id] = sm_id;
+        node_id_to_tb_id[node->id] = tb_id;
+        sp->sp_scheduler->register_node(node);
+    }
+    dispatch_cta(tb_id);
+}
+
+void SM::submit_l2_requests(int current_cycle, L2Cache* l2) {
+    for (auto* sp : sps) sp->submit_l2_requests(current_cycle, l2);
 }
 
 void SM::on_node_complete(int node_id) {
@@ -125,7 +148,7 @@ void SM::set_noc(NoC* noc_ptr) {
 
 void SM::step(int current_cycle, L2Cache* l2,
               std::vector<int>* unhandled_sram_completions,
-              std::optional<std::vector<int>> tma_issued) {
+              std::optional<std::vector<int>> tma_issued, bool defer_l2_admission) {
     // Step 1: Step SRAM and handle completions
     auto completed = sram->step(current_cycle);
     for (int node_id : completed) {
@@ -182,7 +205,7 @@ void SM::step(int current_cycle, L2Cache* l2,
     // Step 4: Step each subpartition
     for (auto* sp : sps) {
         auto non_memory_completions =
-            sp->step(current_cycle, sram, tmem_mem, l2);
+            sp->step(current_cycle, sram, tmem_mem, l2, defer_l2_admission);
 
         // Decrement TB remaining count using direct array lookup (O(1))
         for (int node_id : non_memory_completions) {

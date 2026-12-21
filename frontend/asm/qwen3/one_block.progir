@@ -9,6 +9,9 @@ prog.program @qwen3_moe_block {
   static.param %I : index
   static.param %S : index
   static.let %PACK_GQA = 0
+  static.let %DECODE_R = %R if %PACK_GQA else 1
+  static.let %RUNTIME_TILES = 0
+  static.let %DECODE_TILE = %TILE if %PACK_GQA else min(%TILE,128)
   static.let %R = floordiv(%HQ,%HKV)
   static.let %STAGES = 2
   static.let %TARGET = 'sm90'
@@ -97,31 +100,21 @@ prog.program @qwen3_moe_block {
         implementation<@kv_append_flow>
         inputs[@K_new, @V_new] outputs[@K_cache, @V_cache]
         attrs{B=%B, KVH=%HKV, D=%D, CONTEXTS=%CONTEXTS, NUM_SMS=%NUM_SMS}
-    static.if <%PACK_GQA> {
-    %Partial, %LSE, !fa3_packed_split_done = prog.launch @fa3_packed_split
-        implementation<@fa3_gqa_decode_split_flow>
-        inputs[@Q, @K_cache, @V_cache] outputs[@Partial, @LSE]
-        attrs{B=%B, HQ=%HQ, HKV=%HKV, D=%D, S=%S, R=%R, TILE=%TILE, STAGES=%STAGES, CONTEXTS=%CONTEXTS, NUM_SMS=%NUM_SMS}
-    %Attention, !fa3_packed_combine_done = prog.launch @fa3_packed_combine
-        implementation<@fa3_gqa_combine_flow>
-        inputs[@Partial, @LSE] outputs[@Attention]
-        attrs{B=%B, HQ=%HQ, D=%D, S=%S, NUM_SMS=%NUM_SMS}
-    }
-    static.elif <%S > 1> {
-    %Partial, %LSE, !fa3_decode_split_done = prog.launch @fa3_decode_split
-        implementation<@fa3_decode_split_flow>
-        inputs[@Q, @K_cache, @V_cache] outputs[@Partial, @LSE]
-        attrs{B=%B, HQ=%HQ, HKV=%HKV, D=%D, S=%S, TILE=%TILE, CONTEXTS=%CONTEXTS, NUM_SMS=%NUM_SMS}
-    %Attention, !fa3_combine_done = prog.launch @fa3_combine
-        implementation<@fa3_combine_flow>
-        inputs[@Partial, @LSE] outputs[@Attention]
-        attrs{B=%B, HQ=%HQ, D=%D, S=%S, NUM_SMS=%NUM_SMS}
+    static.if <%S > 1> {
+      %Partial, %LSE, !split_attention_done = prog.launch @fa3_decode_split
+          implementation<@fa3_decode_flow>
+          inputs[@Q, @K_cache, @V_cache] outputs[@Partial, @LSE]
+          attrs{B=%B, HQ=%HQ, HKV=%HKV, D=%D, S=%S, R=%DECODE_R, TILE=%DECODE_TILE, STAGES=%STAGES, CONTEXTS=%CONTEXTS, NUM_SMS=%NUM_SMS, RUNTIME_TILES=%RUNTIME_TILES}
+      %Attention, !attention_done = prog.launch @fa3_combine
+          implementation<@attention_split_kv_reduce_flow>
+          inputs[@Partial, @LSE] outputs[@Attention]
+          attrs{B=%B, HQ=%HQ, D=%D, S=%S, NUM_SMS=%NUM_SMS}
     }
     static.else {
-    %Attention, !fa3_decode_done = prog.launch @fa3_decode
-        implementation<@fa3_decode_flow>
-        inputs[@Q, @K_cache, @V_cache] outputs[@Attention]
-        attrs{B=%B, HQ=%HQ, HKV=%HKV, D=%D, S=%S, TILE=%TILE, CONTEXTS=%CONTEXTS, NUM_SMS=%NUM_SMS}
+      %Attention, !direct_attention_done = prog.launch @fa3_decode
+          implementation<@fa3_decode_flow>
+          inputs[@Q, @K_cache, @V_cache] outputs[@Attention]
+          attrs{B=%B, HQ=%HQ, HKV=%HKV, D=%D, S=%S, R=%DECODE_R, TILE=%DECODE_TILE, STAGES=%STAGES, CONTEXTS=%CONTEXTS, NUM_SMS=%NUM_SMS, RUNTIME_TILES=%RUNTIME_TILES}
     }
     %A_projected, !attention_output_projection_done = prog.launch @attention_output_projection
         implementation<@small_m_gemm_flow>

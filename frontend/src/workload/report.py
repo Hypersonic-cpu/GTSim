@@ -78,20 +78,22 @@ def selector_windows(kernels, workload):
     measured = {}
     for kernel in kernels:
         if (location := coordinates(kernel["id"])) is not None:
-            measured[location] = kernel.get("memory_operations", {})
+            measured[location] = (kernel["id"], kernel.get("memory_operations", {}))
     output = []
-    for (step, request, layer, operator), operations in measured.items():
+    for (step, request, layer, operator), (kernel_id, operations) in measured.items():
         if operator != "sparse_mla" or layer not in workload.get("index_sources", {}):
             continue
         source = workload["index_sources"][layer]
         splits = workload["splits"][layer]
-        topk = measured.get((step, request, source, "index_topk"), {})
+        work_items = workload.get("attention_work_items", {}).get(kernel_id)
+        _, topk = measured.get((step, request, source, "index_topk"), ("", {}))
         selected = {}
         for op in topk.get("topk_out", ()):
             selected[op["row"]] = max(op["complete_cycle"], selected.get(op["row"], -1))
         first = {}
-        for op in [*operations.get("kv_row", ()), *operations.get("new_row", ())]:
-            query = op["cta"] // splits
+        for op in (sample for name in ("kv_row", "new_row", "cached", "staged")
+                   for sample in operations.get(name, ())):
+            query = work_items[op["cta"]] if work_items is not None else op["cta"] // splits
             issue = op["issue_cycle"]
             first[query] = min(issue, first.get(query, issue))
         if selected.keys() != first.keys():

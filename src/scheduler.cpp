@@ -3,6 +3,15 @@
 
 namespace GTSim {
 
+void Scheduler::register_node(DAGNode* node) {
+    node_dict.emplace(node->id, node);
+    auto& warp = scheduler_warp[node->warp_id];
+    if (warp.empty())
+        tb_to_warps[node->thread_block_id].push_back(node->warp_id);
+    warp.push_back(node);
+    enqueue_ready(node);
+}
+
 static bool is_sram_read_op(const DAGNode* node);
 static bool is_load_like_op(const DAGNode* node);
 static bool is_store_like_op(const DAGNode* node);

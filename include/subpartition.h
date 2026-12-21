@@ -31,21 +31,21 @@ public:
     std::deque<std::pair<int, int>> barrier_queue; // (node_id, complete_cycle)
     Scheduler* sp_scheduler;
     Register* sp_register;
-    struct RetryEntry {
+    struct LocalMemoryRequest {
         int node_id;
         int bytes;
         int bank_conflict;
-        int subop_index;
-        bool is_l2;
         int ready_cycle;
-        CacheLineKey line_key;
-        bool use_line_key;
+    };
+    struct L2Request {
+        int node_id;
+        CacheLineKey line;
+        int ready_cycle;
     };
 
-    std::unordered_map<int, std::string>
-        pending_memory_ops; // node_id -> op type
-    std::vector<RetryEntry> retry_queue_sram;
-    std::vector<RetryEntry> retry_queue_l2;
+    std::unordered_map<int, std::string> pending_memory_ops;
+    std::vector<LocalMemoryRequest> pending_local_requests;
+    std::vector<L2Request> pending_l2_requests;
     std::vector<int> deferred_tmem_pair_completions;
     std::vector<Subpartition*>* node_id_to_sp;
     std::atomic_size_t* completed_node_count;
@@ -108,7 +108,8 @@ public:
 
     // Step function for subpartition
     std::vector<int> step(int current_cycle, Memory* sram, Memory* tmem_mem,
-                          L2Cache* l2);
+                          L2Cache* l2, bool defer_l2_admission = false);
+    void submit_l2_requests(int current_cycle, L2Cache* l2);
 
     void set_completion_observer(std::function<void(int, int)>* observer) {
         completion_observer = observer;
@@ -134,10 +135,10 @@ public:
 private:
     std::function<void(int, int)>* completion_observer{};
     // Helper: Try to enqueue memory operation based on node's OpType
-    bool try_enqueue_memory(DAGNode* node, int bytes_val, int current_cycle,
-                            int bank_conflict_factor, int subop_index,
-                            const CacheLineKey& line_key, bool use_line_key,
-                            Memory* sram, Memory* tmem_mem, L2Cache* l2);
+    bool try_enqueue_local_memory(DAGNode* node, int bytes, int current_cycle,
+                                  int bank_conflict, Memory* sram, Memory* tmem);
+    bool try_submit_l2_request(const DAGNode& node, const CacheLineKey& line,
+                               int current_cycle, L2Cache* l2);
 
     void resolve_issue_dependencies(DAGNode* node, int current_cycle);
 };

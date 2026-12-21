@@ -316,6 +316,9 @@ def instantiate(source, lib, model, candidate):
     def load(name, params, inputs, outputs):
         base = parse_file(lib / "attention/gqa" / name)
         (region,) = base.regions
+        from ..nvidia.gqa import attention_signature
+
+        region = attention_signature(region, len(inputs), len(outputs))
         region = replace(
             region,
             static=replace(base.static, arguments=bindings(params)),
@@ -333,7 +336,7 @@ def instantiate(source, lib, model, candidate):
         STAGES=max(candidate.k_slots, candidate.v_slots),
     )
     online = load(
-        "fa3_gqa_decode_split.flowir", args, launch.inputs, ("Partial", "LSE")
+        "fa3_decode.flowir", args, launch.inputs, ("Partial", "LSE")
     )
     online = map_ctas(
         replace(online, tensors=online.tensors + (tensors["O"],)), candidate.cta_order
@@ -350,7 +353,7 @@ def instantiate(source, lib, model, candidate):
         del tensors["Partial"], tensors["LSE"]
     else:
         combine = load(
-            "fa3_gqa_combine.flowir",
+            "attention_split_kv_reduce.flowir",
             dict(B=batch, HQ=hq, D=dim, NUM_SMS=model["NUM_SMS"], S=splits),
             ("Partial", "LSE"),
             launch.outputs,

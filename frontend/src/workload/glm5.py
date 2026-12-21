@@ -1,6 +1,7 @@
 """Generate one ordered GLM-5.2 prefill-window workload for the persistent runner."""
 
 import json
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -9,7 +10,7 @@ from .decode_inputs import decode_inputs
 from .decoder_block import DecoderBlock
 from .glm5_bind import indexer_parameters, parameters
 from .glm5_trace import source_layer
-from .layers import DENSE_FFN, MOE_FFN, DecoderLayer
+from .layers import DENSE_FFN, DSA_SGLANG, MOE_FFN, DecoderLayer
 from .placement import aligned_rows
 from .program import Program
 from .selection import SelectionHistory
@@ -23,6 +24,7 @@ class DecodeStep:
     history: int
     steps: int
     index_key_alignment: int = 1
+    histories: tuple[int, ...] = ()
 
     @property
     def prefix(self):
@@ -55,9 +57,11 @@ class MlaBlock(DecoderBlock):
         self.rope = model["qk_rope_head_dim"]
         self.nope = model["qk_nope_head_dim"]
         self.invocation = invocation
+        self.positions = positions
         self.stage_start = (
             invocation.history if invocation is not None else positions[0]
         )
+        self.stage_starts = invocation.histories if invocation and invocation.histories else [self.stage_start] * self.b
         self.requests = self.b if invocation is not None else 1
         self.staged_rows = (
             self.b * invocation.steps if invocation is not None else self.b
@@ -198,7 +202,8 @@ class MlaBlock(DecoderBlock):
             [score],
             QUERIES=self.b,
             CONTEXT=context,
-            STAGE_START=self.stage_start,
+            STAGE_STARTS=self.p.parameter(self.parameter_name("INDEX_STAGE_STARTS"),
+                                          "index_list", list(self.stage_starts)),
             HISTORY_ROWS=history_rows,
             STAGED_ROWS=self.staged_rows,
             REQUESTS=self.requests,
@@ -217,7 +222,83 @@ class MlaBlock(DecoderBlock):
         )
         return indices
 
-    def attend(self, q, staged, indices, static_ids, *, dense=False):
+    def sglang_attention(self, q, history, staged, indices, static_ids, spec):
+        if self.layout != "bf16":
+            raise ValueError("SGLang Hopper DSA profile requires BF16 KV")
+        a = self.a
+        prefill = self.invocation is None and a["PHASE"] != "decode"
+        lengths = [min(a["TOPK"], p + 1) for p in self.positions]
+        tiles = [(length + spec.tile - 1) // spec.tile for length in lengths]
+        if min(tiles) < 1:
+            raise ValueError("DSA query must have at least one visible key")
+        head_tile = min(spec.head_tile, self.hq)
+        head_tiles = (self.hq + head_tile - 1) // head_tile
+        cap = spec.splits or 1
+        if not prefill and spec.splits == 0 and max(tiles) > 4 and 5 * head_tiles < 4 * self.sms:
+            limit = min(128, self.sms, max(tiles))
+            waves = [head_tiles * n / self.sms for n in range(1, limit + 1)]
+            efficiencies = [work / math.ceil(work) for work in waves]
+            cap = next(i for i, value in enumerate(efficiencies, 1)
+                       if value >= 0.85 * max(efficiencies))
+        blocks_per_sm = max(1, (11 * sum(tiles) * head_tiles + 10 * self.sms - 1) // (10 * self.sms))
+        splits = [1] * self.b if prefill or self.b > 992 else [
+            min(cap, (count + blocks_per_sm - 1) // blocks_per_sm) for count in tiles
+        ]
+        order = list(range(self.b))
+        if not prefill and spec.runtime_tiles:
+            order.sort(key=lambda query: -((tiles[query] + splits[query] - 1) // splits[query]))
+        max_splits = max(splits)
+        split_counts = self.p.parameter(self.parameter_name("SPLITS"), "index_list", splits)
+        combined = self.temp("combined", self.b, self.hq * self.latent)
+        inputs = [q, history, staged, indices]
+        outputs = [combined]
+        if not prefill:
+            lengths_tensor = self.external("fa3_lengths", self.b, 1, "int32", role="attention_metadata")
+            metadata = self.temp("fa3_schedule", self.b, 4, "int32", role="attention_metadata")
+            self.add("fa3_prepare_scheduler", "fa3_prepare_scheduler",
+                     [lengths_tensor], [metadata], B=self.b)
+            inputs.append(metadata)
+        if max_splits > 1:
+            prows = self.b * self.hq * max_splits
+            partial = self.temp("partial", prows, self.latent, "fp32")
+            lse = self.temp("lse", prows, 1, "fp32")
+            outputs = [partial, lse, combined]
+        attr = {
+            name: self.p.parameter(self.parameter_name(name), "index_list", values)
+            for name, values in (
+                ("CONTEXTS", [length - 1 for length in lengths]),
+                ("QUERY_ORDER", order),
+                ("HISTORY_BASES", [i % self.requests * (self.history_rows // self.requests) for i in range(self.b)]),
+                ("STAGE_BASES", [i % self.requests * (self.staged_rows // self.requests) for i in range(self.b)]),
+                ("STAGE_STARTS", list(self.stage_starts)),
+            )
+        }
+        self.add(
+            "sparse_mla", "fa3_decode", inputs, outputs,
+            B=self.b, HQ=self.hq, HKV=1, D=self.latent, R=head_tile,
+            S=max_splits, SPLITS=split_counts, TILE=spec.tile, STAGES=spec.stages,
+            TOPK=a["TOPK"], IDS=static_ids, ROPE=self.rope,
+            HISTORY_ROWS=self.history_rows, STAGED_ROWS=self.staged_rows,
+            WORDS=a["ENTRY_BYTES"] // 4,
+            RUNTIME_TILES=int(spec.runtime_tiles and not prefill),
+            **attr,
+        )
+        self.p.attention_work_items[self.name("sparse_mla")] = [
+            query for query in order
+            for _ in range(head_tiles * splits[query])
+        ]
+        if max_splits > 1:
+            valid_counts = [
+                (count + per_split - 1) // per_split
+                for count, split in zip(tiles, splits)
+                for per_split in [(count + split - 1) // split]
+            ]
+            valid = self.p.parameter(self.parameter_name("VALID_SPLITS"), "index_list", valid_counts)
+            self.add("combine", "attention_split_kv_reduce", [partial, lse], [combined],
+                     B=self.b, HQ=self.hq, D=self.latent, S=max_splits, SPLITS=split_counts, VALID_SPLITS=valid)
+        return combined
+
+    def attend(self, q, staged, indices, static_ids, *, dense=False, spec=None):
         a = self.a
         history = self.external(
             "kv_history",
@@ -227,33 +308,36 @@ class MlaBlock(DecoderBlock):
             self.tier,
             "main_kv_history",
         )
-        prows = self.b * self.hq * a["S"]
-        partial = self.temp("partial", prows, self.latent, "fp32")
-        lse = self.temp("lse", prows, 1, "fp32")
-        self.add(
-            "dense_mla" if dense else "sparse_mla",
-            "sparse_mla",
-            [q, history, indices, staged],
-            [partial, lse],
-            STAGE_START=self.stage_start,
-            HISTORY_ROWS=self.history_rows,
-            STAGED_ROWS=self.staged_rows,
-            REQUESTS=self.requests,
-            IDS=static_ids,
-            DENSE=int(dense),
-            **{key: value for key, value in a.items() if key not in ("IDS", "NUM_SMS")},
-        )
-        combined = self.temp("combined", self.b, self.hq * self.latent)
-        self.add(
-            "combine",
-            "fa3_gqa_combine",
-            [partial, lse],
-            [combined],
-            B=self.b,
-            HQ=self.hq,
-            D=self.latent,
-            S=a["S"],
-        )
+        if spec is not None and spec.attention == DSA_SGLANG and not dense:
+            combined = self.sglang_attention(q, history, staged, indices, static_ids, spec)
+        else:
+            prows = self.b * self.hq * a["S"]
+            partial = self.temp("partial", prows, self.latent, "fp32")
+            lse = self.temp("lse", prows, 1, "fp32")
+            self.add(
+                "dense_mla" if dense else "sparse_mla",
+                "sparse_mla",
+                [q, history, indices, staged],
+                [partial, lse],
+                STAGE_START=self.stage_start,
+                HISTORY_ROWS=self.history_rows,
+                STAGED_ROWS=self.staged_rows,
+                REQUESTS=self.requests,
+                IDS=static_ids,
+                DENSE=int(dense),
+                **{key: value for key, value in a.items() if key not in ("IDS", "NUM_SMS", "PHASE")},
+            )
+            combined = self.temp("combined", self.b, self.hq * self.latent)
+            self.add(
+                "combine",
+                "attention_split_kv_reduce",
+                [partial, lse],
+                [combined],
+                B=self.b,
+                HQ=self.hq,
+                D=self.latent,
+                S=a["S"],
+            )
         flat = self.temp("latent_heads", self.b * self.hq, self.latent)
         self.add(
             "unfold_heads",
@@ -377,19 +461,21 @@ def append_invocation(program, model, trace, routes, layer_plan, row, positions,
     program.tensor(x, queries, h, external=True)
     selections = {}
     for layer, spec in layer_plan.items():
-        attn = parameters(model, trace, layer, row, queries, layout, spec.splits, 32, 2, sms,
-                          index_source=spec.index_source)
+        attn = parameters(model, trace, layer, row, queries, layout, spec.splits, spec.tile,
+                          spec.stages, sms, index_source=spec.index_source,
+                          variable=spec.attention == DSA_SGLANG)
+        attn["PHASE"] = trace.metadata["inference_stage"]
         block = MlaBlock(program, model, layer, attn, positions, tier, layout, sms, invocation)
         attention_in = block.norm("input_norm", x, h)
         q_a, q, staged = block.project_mla(attention_in)
         if spec.index_source == layer:
-            idx = indexer_parameters(model, trace, layer, row, queries, index_layout, 256, 1024,
-                                     index_source=layer)
+            idx = indexer_parameters(model, trace, layer, row, queries, index_layout,
+                                     spec.score_tile, spec.scan_tile, index_source=layer)
             indices = block.indexer(attention_in, q_a, idx)
             static_ids = program.parameter(block.parameter_name("SELECTION"), "index_list", attn["IDS"])
             selections[layer] = indices, static_ids
         indices, static_ids = selections[spec.index_source]
-        y = block.residual("attention_residual", x, block.attend(q, staged, indices, static_ids))
+        y = block.residual("attention_residual", x, block.attend(q, staged, indices, static_ids, spec=spec))
         if spec.ffn is None:
             x = y
             continue
@@ -418,15 +504,23 @@ def assemble_decode(
     layers = list(layer_plan)
     if not layers or layer_plan[layers[0]].index_source != layers[0]:
         raise ValueError("Start at a layer that computes its index")
+    histories = (history,) * requests if isinstance(history, int) else tuple(history)
+    if len(histories) != requests or any(type(n) is not int or n < 1 for n in histories):
+        raise ValueError("one positive initial context length is required per request")
+    if any(spec.attention != DSA_SGLANG for spec in layer_plan.values()) and (
+        len(set(histories)) != 1 or min(histories) + 1 < model["index_topk"]
+    ):
+        raise ValueError("variable and short contexts require the SGLang DSA path")
+    history = max(histories)
     context = history + steps
     program = decoder_program(model, "glm5_decode", requests, context)
     selections = SelectionHistory(providers)
     read_contexts = {}
     for step in range(steps):
-        invocation = DecodeStep(step, history, steps, index_key_alignment)
-        position = history + step
+        invocation = DecodeStep(step, history, steps, index_key_alignment, histories)
+        positions = [size + step for size in histories]
         trace, routes = decode_inputs(
-            model, layer_plan, position, context, requests, step, selections,
+            model, layer_plan, positions, context, requests, step, selections,
             radix_scans[step] if isinstance(radix_scans, list) else radix_scans,
             refinement[step] if isinstance(refinement, list) else refinement,
         )
@@ -437,7 +531,7 @@ def assemble_decode(
             routes,
             layer_plan,
             0,
-            [position] * requests,
+            positions,
             layout,
             index_layout,
             "HBM",

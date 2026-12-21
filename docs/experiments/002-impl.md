@@ -215,7 +215,7 @@ Keep the original Qwen source files unchanged.
 
 ## 3. Implement the WS persistent GEMM FlowIR
 
-Use the current C++ H100 GEMM and `gemm_reference.flowir` as the behavioral references.
+Use the current C++ H100 GEMM and `gemm_persistent.flowir` as the behavioral references.
 
 The generated GEMM must have:
 

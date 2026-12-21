@@ -148,9 +148,10 @@ def step(node):
 def region_text(r):
     p, res, reg, sync = r.domain.pipeline, r.resources, r.registers, r.async_protocol
     origin = f" origin<@{r.origin}>" if r.origin is not None else ""
+    sm = r.sm.expression if r.sm is not None else "runtime"
     lines = [
         f"arch.kernel @{r.symbol} target<{r.target}>{origin} after[{names(r.after, '@')}] "
-        f"cta<%{r.cta_variable}> sm<{r.sm.expression}> {{",
+        f"cta<%{r.cta_variable}> sm<{sm}> {{",
         *emit(r.static),
         *("  " + tensor_text(t) for t in r.tensors),
         f"  arch.resources warps({res.warps}) shared_bytes({res.shared_bytes}) register_bytes({res.register_bytes})",
@@ -330,7 +331,7 @@ def parse_region(node):
         tuple(rules),
         tuple(guards),
         cta,
-        A.IndexExpr(sm),
+        None if sm == "runtime" else A.IndexExpr(sm),
         items(predecessors),
         origin,
     )

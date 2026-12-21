@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from parser import ast as A
+from .bind import bind_data_types
 from .static import EMPTY, Resolver, bound_resolver
 from .nvidia.hopper import lower_region
 
@@ -27,10 +28,10 @@ def bind_launch_geometry(region, program_static):
         return region
     root = bound_resolver(program_static, Resolver(EMPTY, {}))
     arguments = {arg.id: root.value(arg.expression) for arg in region.static.arguments}
-    resolver = Resolver(
-        replace(region.static, parameters=(), constraints=(), arguments=()),
-        {**root.values, **arguments},
-    )
+    static = region.static
+    if not arguments.get("__program_guard", True):
+        static = replace(static, parameters=(), constraints=())
+    resolver = Resolver(static, {**root.values, **arguments})
     config = replace(
         config,
         tile_shape=tuple(resolver.value(size) for size in config.tile_shape),
@@ -54,7 +55,7 @@ def bind_launch_geometry(region, program_static):
         )
         for buffer in region.buffers
     )
-    return replace(region, config=config, buffers=buffers)
+    return bind_data_types(replace(region, config=config, buffers=buffers), resolver)
 
 
 def lower_flow(flow):

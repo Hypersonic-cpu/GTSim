@@ -1,7 +1,7 @@
 flow.kernel @dsa_index_score_flow schedule<explicit> target<sm90> origin<@dsa_index_score> inputs[@IQ, @Keys, @Head_weights, @NewKeys] outputs[@Scores] {
   static.param %QUERIES : index
   static.param %CONTEXT : index
-  static.param %STAGE_START : index
+  static.param %STAGE_STARTS : index_list
   static.param %HISTORY_ROWS : index
   static.param %STAGED_ROWS : index
   static.param %REQUESTS : index
@@ -24,6 +24,7 @@ flow.kernel @dsa_index_score_flow schedule<explicit> target<sm90> origin<@dsa_in
   static.let %STAGED_BASE = %REQUEST*floordiv(%STAGED_ROWS,%REQUESTS)
   static.let %OFFSET = %STARTS[%QUERY]+(%cta-%TILES[%QUERY])*%SCORE_TILE
   static.let %VALID = min(%SCORE_TILE,%ENDS[%QUERY]-%OFFSET)
+  static.let %STAGE_START = %STAGE_STARTS[%QUERY]
   static.let %OLD = max(0,min(%VALID,%STAGE_START-%OFFSET))
   static.let %NEW = %VALID-%OLD
   static.let %LOCAL_HEADS = floordiv(%INDEX_HEADS,4)

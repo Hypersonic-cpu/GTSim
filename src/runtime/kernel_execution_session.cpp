@@ -1,6 +1,8 @@
 #include "runtime/kernel_execution_session.h"
 #include "simulator.h"
 
+#include <map>
+
 namespace GTSim {
 
 void KernelExecutionSession::verify_retired(const Simulator& simulator) {
@@ -25,7 +27,7 @@ void KernelExecutionSession::verify_retired(const Simulator& simulator) {
                 "kernel retirement has pending device operations");
         for (const auto* sp : sm->sps) {
             if (!sp->pending_memory_ops.empty() || !sp->barrier_queue.empty() ||
-                !sp->retry_queue_sram.empty() || !sp->retry_queue_l2.empty() ||
+                !sp->pending_local_requests.empty() || !sp->pending_l2_requests.empty() ||
                 !sp->deferred_tmem_pair_completions.empty())
                 throw std::logic_error(
                     "kernel retirement has pending launch-local operations");
@@ -41,6 +43,9 @@ void KernelExecutionSession::attach(Simulator& simulator, DAG& dag) {
         throw std::logic_error("cannot attach a second active kernel graph");
     auto* gpu = simulator.simulated_gpu;
     const auto& config = simulator.config;
+    if (gpu->noc && !dag.unassigned_ctas.empty())
+        throw std::invalid_argument("runtime CTA dispatch requires an SM-local graph");
+
     simulator.dag = &dag;
     simulator.completed_node_count = 0;
     dag.build_dependency_graph();
@@ -54,8 +59,11 @@ void KernelExecutionSession::attach(Simulator& simulator, DAG& dag) {
     simulator.config.warp_count = warps;
 
     std::vector<std::vector<DAGNode*>> nodes_by_sm(gpu->sms.size());
+    std::map<int, std::vector<DAGNode*>> unassigned_ctas;
     for (auto* node : dag.nodes) {
-        if (node->sm_id == -1) {
+        if (dag.unassigned_ctas.contains(node->thread_block_id)) {
+            unassigned_ctas[node->thread_block_id].push_back(node);
+        } else if (node->sm_id == -1) {
             for (auto& nodes : nodes_by_sm) nodes.push_back(node);
         } else if (node->sm_id >= 0 &&
                    node->sm_id < static_cast<int>(nodes_by_sm.size())) {
@@ -107,7 +115,11 @@ void KernelExecutionSession::attach(Simulator& simulator, DAG& dag) {
     }
     gpu->set_node_to_sp_map(&simulator.node_id_to_sp);
     gpu->set_node_to_sm_map(&simulator.node_id_to_sm);
-    gpu->bind_core_graph(dag, simulator.node_completion_observer,
+    std::deque<std::vector<DAGNode*>> pending_ctas;
+    for (auto& entry : unassigned_ctas)
+        pending_ctas.push_back(std::move(entry.second));
+    gpu->bind_core_graph(dag, std::move(pending_ctas),
+                         simulator.node_completion_observer,
                          simulator.tma_issue_observer);
 }
 

@@ -1,16 +1,35 @@
-prog.program @gemm_reference_example {
+prog.program @gemm_persistent_example {
   static.param %M : index
   static.param %N : index
   static.param %K : index
+  static.let %BM = 128
+      %BN = 256
+      %BK = 64
+      %NUM_SMS = 132
+      %SPLIT_K = 1
+      %PART_ROWS = %SPLIT_K*%M
   prog.tensor @A : tensor<%Mx%Kxfp16> storage<HBM> external readonly
   prog.tensor @B : tensor<%Kx%Nxfp16> storage<HBM> external readonly
   prog.tensor @C : tensor<%Mx%Nxfp16> storage<HBM>
+  prog.tensor @Partial : tensor<PART_ROWSxNxfp32> storage<HBM>
   prog.stream @compute ordered {
-    %C, !e0 = prog.launch @gemm0
-        implementation<@gemm_reference_flow>
-        inputs[@A, @B] outputs[@C]
-        attrs{M=%M, N=%N, K=%K}
-    prog.synchronize @compute after[!e0]
+    static.if <%SPLIT_K == 1> {
+      %C, !direct_done = prog.launch @gemm0
+          implementation<@gemm_persistent_flow>
+          inputs[@A, @B] outputs[@C]
+          attrs{M=%M, N=%N, K=%K, NUM_SMS=%NUM_SMS, BM=%BM, BN=%BN, BK=%BK, SPLIT_K=%SPLIT_K, INPUT_DTYPE="fp16", TASK_ORDER=[]}
+    }
+    static.else {
+      %Partial, !partial_done = prog.launch @gemm_partial
+          implementation<@gemm_persistent_flow>
+          inputs[@A, @B] outputs[@Partial]
+          attrs{M=%M, N=%N, K=%K, NUM_SMS=%NUM_SMS, BM=%BM, BN=%BN, BK=%BK, SPLIT_K=%SPLIT_K, INPUT_DTYPE="fp16", TASK_ORDER=[]}
+      %C, !reduced = prog.launch @gemm_reduce
+          implementation<@gemm_split_reduce_flow>
+          inputs[@Partial] outputs[@C]
+          attrs{M=%M, N=%N, NUM_SMS=%NUM_SMS, SPLIT_K=%SPLIT_K, OUTPUT_DTYPE="fp16"}
+    }
+    prog.synchronize @compute after[!direct_done, !reduced]
   }
-  prog.return @C after[!e0]
+  prog.return @C after[!direct_done, !reduced]
 }

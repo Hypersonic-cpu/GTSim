@@ -159,10 +159,10 @@ class QProjectionTests(unittest.TestCase):
                     arch = compiled[3]
                     resolver = region_resolver(arch, arch.regions[0])
                     outputs = [[None] * N for _ in range(split)]
-                    ctas = resolver.value("%ctas")
+                    ctas = resolver.value("%cta_count")
                     for rank in range(len(schedule.tasks)):
                         point = resolver.at(dict(cta=rank % ctas, wave=rank // ctas, k=0))
-                        s, col = point.value("%s"), point.value("%column")
+                        s, col = point.value("%split"), point.value("%column")
                         self.assertIsNone(outputs[s][col])
                         self.assertEqual(point.value("%k_row"), s * width)
                         outputs[s][col:col + 256] = partial[s][col:col + 256]

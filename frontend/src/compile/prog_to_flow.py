@@ -59,6 +59,9 @@ def compile_program(program_path, parameters, kernel_paths):
             )
         flow = parse_file(kernels[invocation.implementation])
         (kernel,) = flow.regions
+        from .nvidia.gqa import attention_signature, specialize_attention
+
+        kernel = attention_signature(kernel, len(invocation.inputs), len(invocation.outputs))
         if (len(kernel.inputs), len(kernel.outputs)) != (
             len(invocation.inputs),
             len(invocation.outputs),
@@ -93,8 +96,6 @@ def compile_program(program_path, parameters, kernel_paths):
                 static_ifs=region.static_ifs
                 + (A.StaticIf(invocation.id, "%__program_guard", ()),),
             )
-        from .nvidia.gqa import specialize_attention
-
         region = specialize_attention(
             region, root, tensors, invocation.inputs, invocation.outputs
         )

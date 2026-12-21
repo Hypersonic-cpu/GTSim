@@ -22,9 +22,9 @@ class PrefetchPlanTests(unittest.TestCase):
   prog.tensor @C : tensor<128x16384xfp16> storage<HBM>
   prog.stream @compute ordered {
     %C, !done = prog.launch @project
-        implementation<@gemm_reference_flow>
+        implementation<@gemm_persistent_flow>
         inputs[@A, @B] outputs[@C]
-        attrs{M=128, N=16384, K=64, NUM_SMS=132}
+        attrs{M=128, N=16384, K=64, NUM_SMS=132, BM=128, BN=256, BK=64, SPLIT_K=1, INPUT_DTYPE="fp16", TASK_ORDER=[]}
     prog.synchronize @compute after[!done]
   }
   prog.return @C after[!done]
@@ -88,9 +88,9 @@ class PrefetchPlanTests(unittest.TestCase):
   prog.tensor @C : tensor<128x4096xfp16> storage<HBM>
   prog.stream @compute ordered {
     %C, !done = prog.launch @project
-        implementation<@gemm_reference_flow>
+        implementation<@gemm_persistent_flow>
         inputs[@A, @B] outputs[@C]
-        attrs{M=128, N=4096, K=64, NUM_SMS=132}
+        attrs{M=128, N=4096, K=64, NUM_SMS=132, BM=128, BN=256, BK=64, SPLIT_K=1, INPUT_DTYPE="fp16", TASK_ORDER=[]}
     prog.synchronize @compute after[!done]
   }
   prog.return @C after[!done]

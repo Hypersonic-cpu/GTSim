@@ -3,7 +3,6 @@
 from dataclasses import dataclass, replace
 
 from parser import ast as A
-from ..static import EMPTY, Resolver, bound_resolver
 
 
 ORDERINGS = (
@@ -93,7 +92,6 @@ def specialize_q_projection(flow, schedule, hbf):
     gemm_symbol = "q_gemm_partial" if schedule.split_k > 1 else "q_gemm"
     active = {gemm_symbol, "q_split_reduce"} if schedule.split_k > 1 else {gemm_symbol}
     regions = []
-    root = bound_resolver(flow.static, Resolver(EMPTY, {})).materialize_constants()
     for region in flow.regions:
         if region.symbol not in active:
             continue
@@ -102,10 +100,6 @@ def specialize_q_projection(flow, schedule, hbf):
         )
         if region.symbol == gemm_symbol:
             values = {
-                "split_order": tuple(s for s, _ in tasks),
-                "n_order": tuple(n for _, n in tasks),
-                "input_stage_bytes": input_stage,
-                "output_stage_bytes": output_stage,
                 "PfBN": schedule.pf_bn if schedule.ahead else 0,
                 "PfBK": schedule.pf_bk if schedule.ahead else 0,
                 "PfAheadDist": schedule.ahead,
@@ -117,40 +111,10 @@ def specialize_q_projection(flow, schedule, hbf):
             args += tuple(
                 A.StaticBinding(name, repr(value)) for name, value in values.items()
             )
-        static = replace(region.static, arguments=args)
-        resolver = Resolver(
-            static,
-            {**root.values, **{arg.id: root.value(arg.expression) for arg in args}},
-        )
-        config = replace(
-            region.config,
-            tile_shape=tuple(
-                resolver.value(value) for value in region.config.tile_shape
-            ),
-        )
-        buffers = tuple(
-            replace(buffer, bytes_per_slot=resolver.value(buffer.bytes_per_slot))
-            for buffer in region.buffers
-        )
-        tensors = region.tensors
-        ops = region.ops
-        if region.symbol == "q_gemm_partial":
-            tensors = tuple(
-                replace(t, dtype=A.DataType.FP32) if t.id == "Partial" else t
-                for t in tensors
-            )
-            ops = tuple(
-                replace(op, cast=A.DataType.FP32) if op.id == "store" else op
-                for op in ops
-            )
         regions.append(
             replace(
                 region,
-                static=static,
-                config=config,
-                buffers=buffers,
-                tensors=tensors,
-                ops=ops,
+                static=replace(region.static, arguments=args),
                 static_ifs=tuple(
                     item
                     for item in region.static_ifs

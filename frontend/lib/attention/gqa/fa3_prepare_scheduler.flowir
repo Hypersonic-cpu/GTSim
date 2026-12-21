@@ -1,0 +1,24 @@
+flow.kernel @fa3_prepare_scheduler_flow schedule<explicit> target<sm90> origin<@fa3_prepare_scheduler> inputs[@Lengths] outputs[@Schedule] {
+  static.param %B : index
+  static.param %NUM_SMS : index
+  flow.tensor @Lengths : tensor<Bx1xint32, row_major>
+  flow.tensor @Schedule : tensor<Bx4xint32, row_major>
+  flow.schedule_config tile(1x4x1) stages(1) warps(4) consumer_warps(1) producer_warp(0) warpgroup(4) matrix_tile(64x64x16)
+  flow.loop @cta %cta = 0 to 1 step 1
+  flow.loop @wave %wave = 0 to 1 step 1
+  flow.executor %producer role<producer> organization<independent>
+  flow.executor %matrix role<matrix> organization<cooperative>
+  flow.buffer %scratch slots(1) access<read_write> : bytes_per_slot<256>
+  flow.pipeline @metadata %k = 0 to 1 step 1 depth(1) generation_counts_per_wave[1] {
+    %lengths, !loaded = flow.load_async @lengths @Lengths[0,0]<Bx1> by %producer requires<async_copy> : tensor<Bx1xint32>
+    %work = flow.compute @work opcode<simd.mul> reads[%lengths] after[@lengths.complete:data] : tensor<Bx1xint32>
+    %blocks = flow.compute @blocks opcode<reduce_sum> reads[%work] after[@work.complete:data] : tensor<1x1xint32> work<Bx1>
+    %plan = flow.compute @plan opcode<simd.add> reads[%blocks,%work] after[@blocks.complete:data,@work.complete:data] : tensor<Bx4xint32>
+  }
+  !done = flow.store_async @store reads[%plan] cast<int32> to @Schedule[0,0]<Bx4> by %producer after[@plan.complete:data] scope<epilogue>
+}
+mapping.program @fa3_prepare_scheduler_mapping flow<@fa3_prepare_scheduler_flow> target<sm90> placement<round_robin> {
+  map.execute @producer capability<bulk_copy> -> @TMA
+  map.execute @matrix capability<matrix.mma> -> @WGMMA
+  map.store @scratch -> @SMEM
+}

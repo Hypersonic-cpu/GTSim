@@ -1,10 +1,13 @@
 #pragma once
 #include "simulator.h"
 #include <memory>
+#include <optional>
 
 namespace GTSim::ExecutionIR {
 struct CTA {
-    int id{}, sm{}, warps{}, shared_bytes{}, register_bytes{};
+    int id{};
+    std::optional<int> sm{0};
+    int warps{}, shared_bytes{}, register_bytes{};
 };
 struct Instruction {
     std::string name, op, pipeline, dtype;

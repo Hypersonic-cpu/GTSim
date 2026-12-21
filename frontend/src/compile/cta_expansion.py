@@ -77,7 +77,7 @@ def _emit_header(expander, identity, resolver, emit_cta):
     emit_cta(
         A.CTA(
             identity,
-            resolver.value(expander.region.sm.expression),
+            resolver.value(expander.region.sm.expression) if expander.region.sm else None,
             resources.warps,
             resources.shared_bytes,
             resources.register_bytes,
@@ -223,16 +223,21 @@ def _emit_parallel(expander, points, workers, emit_cta, emit_instruction):
 
 
 def expand_ctas(expander, emit_cta, emit_instruction, reuse, workers):
+    force_workers = workers > 1 and os.environ.get("GTSIM_CTA_FORCE_WORKERS") == "1"
     if reuse or workers > 1:
         try:
             points = _points(expander)
         except (ValueError, TypeError, OverflowError):
             points = None
         if points is not None:
-            prefix = tuple(islice(points, 2))
-            if len(prefix) == 2:
+            prefix = tuple(islice(points, workers if force_workers else 2))
+            if force_workers and len(prefix) == workers:
+                return _emit_parallel(
+                    expander, chain(prefix, points), workers, emit_cta, emit_instruction
+                )
+            if len(prefix) >= 2:
                 if reuse:
-                    plan, template = _template(expander, *prefix)
+                    plan, template = _template(expander, *prefix[:2])
                     if template is not None:
                         return _emit_templates(
                             expander,

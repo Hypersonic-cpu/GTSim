@@ -5,13 +5,13 @@ prog.program @flash_accel_gemm {
   prog.tensor @C : tensor<256x256xfp16> storage<HBM>
   prog.stream @compute ordered {
     %C, !first_done = prog.launch @first
-        implementation<@gemm_reference_flow>
+        implementation<@gemm_persistent_flow>
         inputs[@A, @B] outputs[@C]
-        attrs{M=256, N=256, K=192, NUM_SMS=%NUM_SMS}
+        attrs{M=256, N=256, K=192, NUM_SMS=%NUM_SMS, BM=128, BN=256, BK=64, SPLIT_K=1, INPUT_DTYPE="fp16", TASK_ORDER=[]}
     %C, !second_done = prog.launch @second
-        implementation<@gemm_reference_flow>
+        implementation<@gemm_persistent_flow>
         inputs[@A, @B] outputs[@C]
-        attrs{M=256, N=256, K=192, NUM_SMS=%NUM_SMS}
+        attrs{M=256, N=256, K=192, NUM_SMS=%NUM_SMS, BM=128, BN=256, BK=64, SPLIT_K=1, INPUT_DTYPE="fp16", TASK_ORDER=[]}
     prog.synchronize @compute after[!second_done]
   }
   prog.return @C after[!second_done]

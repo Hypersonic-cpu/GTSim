@@ -25,6 +25,7 @@ const std::unordered_map<std::string_view, std::string_view>&
 KernelGraphBuilder::supported_ops() {
     static const std::unordered_map<std::string_view, std::string_view> values =
         {{"cp.dram2sram_tma", "LD"},
+         {"cp.dram2sram", "LD"},
          {"cp.sram2dram_tma", "ST"},
          {"st.reg2sram", "ST"},
          {"wgmma.m64n64k16", "Tensor"},
@@ -112,15 +113,17 @@ void KernelGraphBuilder::begin(KernelHeader header) {
 void KernelGraphBuilder::add_cta(const CTA& cta) {
     require_started();
     assert(cta.id == static_cast<int>(cta_sms_.size()));
-    assert(cta.sm >= 0 && cta.sm < config_.num_sms);
+    if (cta.sm && (*cta.sm < 0 || *cta.sm >= config_.num_sms))
+        throw std::invalid_argument("invalid SM binding");
     assert(cta.warps >= 1 && cta.warps <= config_.max_warps_per_sm &&
            cta.warps <= 32);
     assert(cta.shared_bytes > 0 &&
            cta.shared_bytes <= config_.shared_memory_per_cta_bytes);
     assert(cta.register_bytes > 0 &&
            cta.register_bytes <= config_.register_file_per_sm_bytes);
-    const auto desired =
-        static_cast<std::uint64_t>(sm_next_subpartition_[cta.sm] % 4);
+    const auto desired = cta.sm
+        ? static_cast<std::uint64_t>(sm_next_subpartition_[*cta.sm] % 4)
+        : 0;
     next_warp_id_ += static_cast<int>(
         (desired + 4 - static_cast<std::uint64_t>(next_warp_id_) % 4) % 4);
     assert(next_warp_id_ <= std::numeric_limits<int>::max() - cta.warps);
@@ -128,8 +131,12 @@ void KernelGraphBuilder::add_cta(const CTA& cta) {
     cta_warps_.push_back(cta.warps);
     warp_bases_.push_back(next_warp_id_);
     next_warp_id_ += cta.warps;
-    sm_next_subpartition_[cta.sm] =
-        (sm_next_subpartition_[cta.sm] + cta.warps) % 4;
+    if (cta.sm) {
+        auto& next_subpartition = sm_next_subpartition_[*cta.sm];
+        next_subpartition = (next_subpartition + cta.warps) % 4;
+    } else {
+        dag_->unassigned_ctas.insert(cta.id);
+    }
     dag_->cta_resources[cta.id] = {cta.shared_bytes, cta.register_bytes,
                                    cta.warps};
 }
@@ -163,7 +170,8 @@ void KernelGraphBuilder::add_instruction(const Instruction& op) {
     const auto local_tensor = static_cast<std::size_t>(op.tensor);
 #ifndef NDEBUG
     const bool global =
-        op.op == "cp.dram2sram_tma" || op.op == "cp.sram2dram_tma";
+        op.op == "cp.dram2sram" || op.op == "cp.dram2sram_tma" ||
+        op.op == "cp.sram2dram_tma";
     if (global) {
         const int global_id = tensor_ids_[local_tensor];
         const auto& tensor = global_tensors_.at(global_id);
@@ -180,12 +188,21 @@ void KernelGraphBuilder::add_instruction(const Instruction& op) {
     }
 #endif
 
+    const auto sm = cta_sms_[op.cta];
+    for (const auto* dependencies : {&op.after_issue, &op.after_complete}) {
+        for (const int dep : *dependencies) {
+            const int predecessor_cta = dag_->nodes.at(dep)->thread_block_id;
+            if (predecessor_cta != op.cta && (!sm || !cta_sms_[predecessor_cta]))
+                throw std::invalid_argument("runtime-dispatched CTAs require local dependencies");
+        }
+    }
+
     auto* node = new DAGNode(
         op.id, op.name, op.pipeline, op.op, op.warp, op.after_complete, 0,
         Tile(op.tile[0], op.tile[1], op.tile[2], op.tile[3]), dtype);
     node->issue_depends_on = op.after_issue;
     node->pipeline_iteration = op.pipeline_iteration;
-    node->sm_id = cta_sms_[static_cast<std::size_t>(op.cta)];
+    if (sm) node->sm_id = *sm;
     node->thread_block_id = op.cta;
     node->matrix_id = tensor_ids_[local_tensor];
     node->data_type = dtype;
