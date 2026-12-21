@@ -160,7 +160,7 @@ class ASTParserTests(unittest.TestCase):
 
         source = (GEMM).read_text()
         first = """  static.if <%has_previous_k> {
-    flow.dependency_rule @previous_load from[@load_A.complete, @load_B.complete] at[%wave = %wave, %k = %k-1] select<all>
+    flow.dependency_rule @previous_load from[@load_A.issue, @load_B.issue] at[%wave = %wave, %k = %k-1] select<all>
   }"""
         alternatives = (
             first

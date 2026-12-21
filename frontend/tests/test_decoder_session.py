@@ -141,4 +141,6 @@ class DecoderSessionTests(unittest.TestCase):
             "s0_l1_experts_gate_up", "l1_w_experts_gate_up", A.NativeOpcode.TMA_LOAD
         )
         expert_rows = range(28 * model["hidden_size"], 29 * model["hidden_size"])
-        self.assertEqual(len([tile for tile in gate if tile[0] in expert_rows]), 8)
+        selected_gate = [tile for tile in gate if tile[0] in expert_rows]
+        self.assertEqual(sum(tile[2] * tile[3] for tile in selected_gate),
+                         model["hidden_size"] * model["moe_intermediate_size"] * 2)

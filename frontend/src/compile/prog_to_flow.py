@@ -81,7 +81,14 @@ def compile_program(program_path, parameters, kernel_paths):
         region = bind_tensors(
             replace(
                 kernel,
-                static=replace(flow.static, arguments=arguments),
+                static=replace(
+                    flow.static,
+                    bindings=tuple(
+                        binding for binding in flow.static.bindings
+                        if binding.id not in {arg.id for arg in arguments}
+                    ),
+                    arguments=arguments,
+                ),
             ),
             bindings,
         )

@@ -92,8 +92,10 @@ class QProjectionTests(unittest.TestCase):
                                  [by_name["X_norm"], by_name["W_q"], by_name["W_q"]])
                 for copy in copies:
                     self.assertEqual(copy.warp, 8)
-                    needed = previous_loads | stage_users[k % 2]
+                    needed = stage_users[k % 2]
                     self.assertTrue(needed <= ancestors(copy, needed))
+                    self.assertTrue(previous_loads <= set(copy.after_issue))
+                    self.assertFalse(previous_loads & set(copy.after_complete))
                 previous_loads = {node.id for node in copies}
                 mma = [node for node in group if node.opcode == A.NativeOpcode.MATRIX.value]
                 self.assertEqual(len(mma), 8 * 2)

@@ -58,10 +58,10 @@ flow.kernel @gemm_persistent_flow schedule<explicit> target<sm90> origin<@gemm_p
   static.pred %in_epilogue = %scope == "epilogue"
   static.pred %has_previous_chunk = %chunk > 0
   static.if <%has_previous_k> {
-    flow.dependency_rule @previous_load from[@load_A.complete, @load_B.complete] at[%wave = %wave, %k = %k-1] select<all>
+    flow.dependency_rule @previous_load from[@load_A.issue, @load_B.issue] at[%wave = %wave, %k = %k-1] select<all>
   }
   static.if <%previous_wave_start> {
-    flow.dependency_rule @previous_load from[@load_A.complete, @load_B.complete] at[%wave = %wave-1, %k = %k_count-1] select<all>
+    flow.dependency_rule @previous_load from[@load_A.issue, @load_B.issue] at[%wave = %wave-1, %k = %k_count-1] select<all>
   }
   static.if <%reuse_current_wave> {
     flow.dependency_rule @buffer_reuse from[@matmul.complete] at[%wave = %wave, %k = %k-2] select<all>
@@ -69,6 +69,9 @@ flow.kernel @gemm_persistent_flow schedule<explicit> target<sm90> origin<@gemm_p
   static.if <%odd_k_count> {
     static.if <%previous_wave_start> {
       flow.dependency_rule @buffer_reuse from[@matmul.complete] at[%wave = %wave-1, %k = %k_count-1] select<all>
+    }
+    static.if <%k == 1 and %wave > 0 and %k_count > 1> {
+      flow.dependency_rule @buffer_reuse from[@matmul.complete] at[%wave = %wave-1, %k = %k_count-2] select<all>
     }
   }
   static.else {
@@ -103,8 +106,8 @@ flow.kernel @gemm_persistent_flow schedule<explicit> target<sm90> origin<@gemm_p
     flow.pipeline @k_loop %k = 0 to %k_count step 1 depth(2)
         generation_counts_per_wave[ceildiv(%k_count,2), floordiv(%k_count,2)] {
       flow.acquire @acquire scope<pipeline> slots[%ab_stage.s(%k mod 2)] after[@matmul.complete:buffer_reuse]
-      %load_A, !load_A_ready = flow.load_async @load_A @A[%a_row, %k_row]<live_rowsxBK> by %producer after[@matmul.complete:buffer_reuse, @load_A.complete:previous_load, @load_B.complete:previous_load] requires<bulk_copy> : tensor<live_rowsxBKx%INPUT_DTYPE>
-      %load_B, !load_B_ready = flow.load_async @load_B @B[%k_row, %column]<BKxlive_cols> by %producer after[@matmul.complete:buffer_reuse, @load_A.complete:previous_load, @load_B.complete:previous_load] requires<bulk_copy> : tensor<BKxlive_colsx%INPUT_DTYPE>
+      %load_A, !load_A_ready = flow.load_async @load_A @A[%a_row, %k_row]<live_rowsxBK> by %producer after[@matmul.complete:buffer_reuse, @load_A.issue:previous_load, @load_B.issue:previous_load] requires<bulk_copy> : tensor<live_rowsxBKx%INPUT_DTYPE>
+      %load_B, !load_B_ready = flow.load_async @load_B @B[%k_row, %column]<BKxlive_cols> by %producer after[@matmul.complete:buffer_reuse, @load_A.issue:previous_load, @load_B.issue:previous_load] requires<bulk_copy> : tensor<BKxlive_colsx%INPUT_DTYPE>
       %matmul, !matmul_done = flow.matmul @matmul reads[%load_A, %load_B, %matmul.prev<zero>] on_tile<@C[%c_row, %column]<BMxBN>> by %matrix after[@load_A.ready:load_A, @load_B.ready:load_B, @matmul.complete:previous_fragment, @store.complete:previous_tile_store] requires<matrix.mma> : tensor<BMxBNxfp32>
       flow.release @release slots[%ab_stage.s(%k mod 2)] after[@matmul.complete:warp_tail]
     }

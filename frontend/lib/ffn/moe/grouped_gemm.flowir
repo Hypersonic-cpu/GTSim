@@ -1,63 +1,131 @@
 flow.kernel @grouped_gemm_flow schedule<explicit> target<sm90> origin<@grouped_gemm> inputs[@A, @B] outputs[@C] {
-  static.param %M : index
-  static.param %N : index
-  static.param %K : index
-  static.param %NUM_SMS : index
+  static.param %M : index range[1, *]
+  static.param %N : index range[1, *]
+  static.param %K : index range[1, *]
+  static.param %NUM_SMS : index range[1, *]
   static.param %E : index
   static.param %IDS : index_list
   static.param %A_MAP : index_list
   static.param %C_MAP : index_list
   static.param %A_ROWS : index
-  static.let %NTILES = ceildiv(%N,64)
-  static.let %ACTIVE = unique(%IDS)
-  static.let %ORDER = argsort(%IDS)
-  static.let %RUN_LENGTHS = contiguous_run_lengths(%ORDER,%IDS,%A_MAP,%C_MAP)
-  static.let %RUN_OFFSETS = prefix(%RUN_LENGTHS)
-  static.let %TILE_OFFSETS = prefix(scale(vceildiv(%RUN_LENGTHS,16),%NTILES))
-  static.let %CTAS = %TILE_OFFSETS[len(%TILE_OFFSETS)-1]
-  static.let %RUN = bisect_right(%TILE_OFFSETS,%cta)-1
-  static.let %LOCAL = %cta-%TILE_OFFSETS[%RUN]
-  static.let %BLOCK = floordiv(%LOCAL,%NTILES)
-  static.let %COL = %LOCAL mod %NTILES
-  static.let %BASE = %RUN_OFFSETS[%RUN]+%BLOCK*16
-  static.let %VALID = min(16,%RUN_LENGTHS[%RUN]-%BLOCK*16)
-  static.let %ASSIGNMENT = %ORDER[%BASE]
-  static.let %AROW = %A_MAP[%ASSIGNMENT]
-  static.let %CROW = %C_MAP[%ASSIGNMENT]
-  static.let %WEIGHT_ROW = %IDS[%ASSIGNMENT]*%K
-  static.let %WEIGHT_ROWS = %E*%K
-  static.require <%N divisible_by 64, %K divisible_by 16>
-  flow.tensor @A : tensor<A_ROWSxKxbf16, row_major>
-  flow.tensor @B : tensor<WEIGHT_ROWSxNxbf16, row_major>
-  flow.tensor @C : tensor<MxNxbf16, row_major>
-  flow.schedule_config tile(16x64x16) stages(2) warps(4) consumer_warps(4) producer_warp(0) warpgroup(1) matrix_tile(16x8x16)
-  flow.loop @cta %cta = 0 to %CTAS step 1
-  flow.loop @wave %wave = 0 to 1 step 1
+  static.let %BM = 64
+      %BN = 128
+      %BK = 64 if not (%K mod 64) else 16
+      %ACTIVE = unique(%IDS)
+      %ORDER = argsort(%IDS)
+      %RUN_LENGTHS = contiguous_run_lengths(%ORDER,%IDS,%A_MAP,%C_MAP)
+      %RUN_OFFSETS = prefix(%RUN_LENGTHS)
+      %n_tiles = ceildiv(%N,%BN)
+      %TILE_OFFSETS = prefix(scale(vceildiv(%RUN_LENGTHS,%BM),%n_tiles))
+      %task_count = %TILE_OFFSETS[len(%TILE_OFFSETS)-1]
+      %cta_count = min(%NUM_SMS,%task_count)
+      %wave_count = ceildiv(%task_count,%cta_count)
+      %rank = %cta + %wave*%cta_count
+      %task = min(%rank,%task_count-1)
+      %RUN = bisect_right(%TILE_OFFSETS,%task)-1
+      %LOCAL = %task-%TILE_OFFSETS[%RUN]
+      %BLOCK = floordiv(%LOCAL,%n_tiles)
+      %column = (%LOCAL mod %n_tiles)*%BN
+      %BASE = %RUN_OFFSETS[%RUN]+%BLOCK*%BM
+      %ASSIGNMENT = %ORDER[%BASE]
+      %a_row = %A_MAP[%ASSIGNMENT]
+      %c_row = %C_MAP[%ASSIGNMENT]
+      %weight_row = %IDS[%ASSIGNMENT]*%K
+      %weight_rows = %E*%K
+      %k_row = %k*%BK
+      %live_rows = min(%BM,%RUN_LENGTHS[%RUN]-%BLOCK*%BM)
+      %live_cols = %BN if not (%N mod %BN) else min(%BN,%N-%column)
+      %k_count = floordiv(%K,%BK)
+      %INPUT_DTYPE = "bf16"
+      %OUTPUT_DTYPE = "bf16"
+      %SPLIT_K = 1
+      %consumer_warps = 8 if %BN mod 128 == 0 else 4
+      %warps = %consumer_warps+4
+      %input_bytes = 2*%BK*(%BM+%BN)
+      %output_bytes = %BM*%BN*(4 if %SPLIT_K > 1 else 2)
+  static.require <%INPUT_DTYPE == "fp16" or %INPUT_DTYPE == "bf16", %BM divisible_by 64, %BN divisible_by 64, %BK divisible_by 16, %N divisible_by 32, %K divisible_by %BK>
+  static.require <2*%input_bytes+%output_bytes <= 227*1024, 32+floordiv(%BM*%BN,%consumer_warps*32) <= 255>
+  flow.tensor @A : tensor<A_ROWSxKx%INPUT_DTYPE, row_major>
+  flow.tensor @B : tensor<weight_rowsxNx%INPUT_DTYPE, row_major>
+  flow.tensor @C : tensor<output_rowsxNx%OUTPUT_DTYPE, row_major>
+  flow.schedule_config tile(%BMx%BNx%BK) stages(2)
+      warps(%warps) consumer_warps(%consumer_warps)
+      producer_warp(%consumer_warps) warpgroup(4)
+      matrix_tile(64x64x16)
+  flow.loop @cta %cta = 0 to %cta_count step 1
+  flow.loop @wave %wave = 0 to %wave_count step 1
+  static.pred %valid_tile = %rank < %task_count
+  static.pred %has_previous_k = %k > 0
+  static.pred %previous_wave_start = %k == 0 and %wave > 0
+  static.pred %reuse_current_wave = %k >= 2
+  static.pred %odd_k_count = %k_count mod 2 == 1
+  static.pred %has_previous_fragment = has_previous_fragment(%executor)
+  static.pred %in_pipeline = %scope == "pipeline"
+  static.pred %in_epilogue = %scope == "epilogue"
+  static.pred %has_previous_chunk = %chunk > 0
+  static.if <%has_previous_k> {
+    flow.dependency_rule @previous_load from[@load_A.issue, @load_B.issue] at[%wave = %wave, %k = %k-1] select<all>
+  }
+  static.if <%previous_wave_start> {
+    flow.dependency_rule @previous_load from[@load_A.issue, @load_B.issue] at[%wave = %wave-1, %k = %k_count-1] select<all>
+  }
+  static.if <%reuse_current_wave> {
+    flow.dependency_rule @buffer_reuse from[@matmul.complete] at[%wave = %wave, %k = %k-2] select<all>
+  }
+  static.if <%odd_k_count> {
+    static.if <%previous_wave_start> {
+      flow.dependency_rule @buffer_reuse from[@matmul.complete] at[%wave = %wave-1, %k = %k_count-1] select<all>
+    }
+    static.if <%k == 1 and %wave > 0 and %k_count > 1> {
+      flow.dependency_rule @buffer_reuse from[@matmul.complete] at[%wave = %wave-1, %k = %k_count-2] select<all>
+    }
+  }
+  static.else {
+    static.if <%previous_wave_start> {
+      flow.dependency_rule @buffer_reuse from[@matmul.complete] at[%wave = %wave-1, %k = %k_count-2] select<all>
+    }
+    static.if <%k == 1 and %wave > 0> {
+      flow.dependency_rule @buffer_reuse from[@matmul.complete] at[%wave = %wave-1, %k = %k_count-1] select<all>
+    }
+  }
+  static.if <%previous_wave_start> {
+    flow.dependency_rule @previous_tile_store from[@store.complete] at[%wave = %wave-1] select<all>
+  }
+  flow.dependency_rule @final_round from[@matmul.complete] at[%wave = %wave, %k = %k_count-1] select<all>
+  static.if <%has_previous_fragment> {
+    flow.dependency_rule @previous_fragment from[@matmul.complete] at[%wave = %wave] select<last_per_executor>
+  }
+  static.if <%in_pipeline> {
+    flow.dependency_rule @warp_tail from[@matmul.complete] at[%wave = %wave, %k = %k] select<last_per_executor>
+  }
+  static.if <%in_epilogue> {
+    flow.dependency_rule @warp_tail from[@matmul.complete] at[%wave = %wave, %k = %k_count-1] select<last_per_executor>
+  }
+  static.if <%has_previous_chunk> {
+    flow.dependency_rule @previous_chunk from[@store.issue] at[%wave = %wave, %chunk = %chunk-1] select<all>
+  }
   flow.executor %producer role<producer> organization<independent>
   flow.executor %matrix role<matrix> organization<cooperative>
-  flow.buffer %scratch slots(1) access<read_write> : bytes_per_slot<7168>
-  static.if <%k>=2> {
-    flow.dependency_rule @prior_acc from[@matmul.complete] at[%wave = %wave, %k = %k-2] select<all>
+  flow.buffer %ab_stage slots(2) access<read_write> : bytes_per_slot<%input_bytes>
+  flow.buffer %output slots(1) access<read_write> : bytes_per_slot<%output_bytes>
+  static.if <%valid_tile> scope[%cta, %wave] {
+    flow.pipeline @k_loop %k = 0 to %k_count step 1 depth(2)
+        generation_counts_per_wave[ceildiv(%k_count,2), floordiv(%k_count,2)] {
+      flow.acquire @acquire scope<pipeline> slots[%ab_stage.s(%k mod 2)] after[@matmul.complete:buffer_reuse]
+      %load_A, !load_A_ready = flow.load_async @load_A @A[%a_row, %k_row]<live_rowsxBK> by %producer after[@matmul.complete:buffer_reuse, @load_A.issue:previous_load, @load_B.issue:previous_load] requires<bulk_copy> : tensor<live_rowsxBKx%INPUT_DTYPE>
+      %load_B, !load_B_ready = flow.load_async @load_B @B[%weight_row+%k_row, %column]<BKxlive_cols> by %producer after[@matmul.complete:buffer_reuse, @load_A.issue:previous_load, @load_B.issue:previous_load] requires<bulk_copy> : tensor<BKxlive_colsx%INPUT_DTYPE>
+      %matmul, !matmul_done = flow.matmul @matmul reads[%load_A, %load_B, %matmul.prev<zero>] on_tile<@C[%c_row, %column]<BMxBN>> by %matrix after[@load_A.ready:load_A, @load_B.ready:load_B, @matmul.complete:previous_fragment, @store.complete:previous_tile_store] requires<matrix.mma> : tensor<BMxBNxfp32>
+      flow.release @release slots[%ab_stage.s(%k mod 2)] after[@matmul.complete:warp_tail]
+    }
+    !store_done = flow.store_async @store reads[%matmul] cast<%OUTPUT_DTYPE> to @C[%c_row, %column]<live_rowsxlive_cols> by %producer after[@matmul.complete:warp_tail, @matmul.complete:final_round, @store.issue:previous_chunk] requires<bulk_copy>
   }
-  static.if <%k>0> {
-    flow.dependency_rule @prior_copy from[@load_A.issue, @load_B.issue] at[%wave = %wave, %k = %k-1] select<all>
-  }
-  flow.dependency_rule @last from[@matmul.complete] at[%wave = %wave, %k = ceildiv(%K,16)-1] select<all>
-  static.if <%k_fragment>0> {
-    flow.dependency_rule @prior_k_fragment from[@matmul.complete] at[%wave = %wave, %k = %k, %executor = %executor, %n_fragment = %n_fragment, %k_fragment = %k_fragment-1] select<all>
-  }
-  static.if <%k>0 and %k_fragment==0> {
-    flow.dependency_rule @prior_k_tile from[@matmul.complete] at[%wave = %wave, %k = %k-1, %n_fragment = %n_fragment] select<last_per_executor>
-  }
-  flow.pipeline @loop %k = 0 to ceildiv(%K,16) step 1 depth(2) generation_counts_per_wave[1] {
-    %load_A, !load_A_ready = flow.load_async @load_A @A[%AROW, %k*16]<VALIDx16> by %producer after[@matmul.complete:prior_acc, @load_A.issue:prior_copy, @load_B.issue:prior_copy] : tensor<VALIDx16xbf16> scope<pipeline>
-    %load_B, !load_B_ready = flow.load_async @load_B @B[%WEIGHT_ROW+%k*16, %COL*64]<16x64> by %producer after[@matmul.complete:prior_acc, @load_A.issue:prior_copy, @load_B.issue:prior_copy] : tensor<16x64xbf16> scope<pipeline>
-    %matmul, !matmul_done = flow.matmul @matmul reads[%load_A, %load_B, %matmul.prev<zero>] on_tile<@C[%CROW, %COL*64]<VALIDx64>> by %matrix after[@load_A.complete:data, @load_B.complete:data, @matmul.complete:prior_k_fragment, @matmul.complete:prior_k_tile] : tensor<16x64xfp32> scope<pipeline>
-  }
-  !store_done = flow.store_async @store reads[%matmul] cast<bf16> to @C[%CROW, %COL*64]<VALIDx64> by %producer after[@matmul.complete:last] scope<epilogue>
 }
-mapping.program @grouped_gemm_mapping flow<@grouped_gemm_flow> target<sm90> placement<round_robin> {
+
+mapping.program @grouped_gemm_mapping flow<@grouped_gemm_flow>
+    target<sm90> placement<original> {
   map.execute @producer capability<bulk_copy> -> @TMA
   map.execute @matrix capability<matrix.mma> -> @WGMMA
-  map.store @scratch -> @SMEM
+  map.store @ab_stage -> @SMEM
+  map.store @output -> @SMEM
+  map.route @input_route capability<bulk_copy> @HBM -> @SMEM via<@tma_route>
 }

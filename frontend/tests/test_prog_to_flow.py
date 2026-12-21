@@ -76,13 +76,13 @@ class ProgramToFlowTests(unittest.TestCase):
     def test_parameter_branch_selects_different_buffer_dependencies(self):
         first, second = build().regions
         self.assertEqual(
-            len([r for r in first.dependency_rules if r.id == "buffer_reuse"]), 4
+            len([r for r in first.dependency_rules if r.id == "buffer_reuse"]), 5
         )
         self.assertEqual(
-            len([r for r in second.dependency_rules if r.id == "buffer_reuse"]), 4
+            len([r for r in second.dependency_rules if r.id == "buffer_reuse"]), 5
         )
         # Independent oracle for the selected cross-wave ping-pong edges.
-        expected = ({0: 2}, {0: 2, 1: 3})
+        expected = ({0: 2, 1: 1}, {0: 2, 1: 3})
         for region, oracle in zip((first, second), expected):
             for k in (0, 1):
                 root = bound_resolver(build().static, Resolver(EMPTY, {}))

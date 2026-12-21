@@ -54,10 +54,7 @@ def workload(model, batch, operator):
                          0, batch, 132)
     output = block.grouped("gemm", "A", rows, k, n, experts, expert_ids,
                            mapping, mapping, rows)
-    return program, output, "l0_w_gemm", k, n, (
-        "--gemm-bm", "16", "--gemm-bn", "256",
-        "--gemm-bk", "128", "--gemm-stages", "2",
-    )
+    return program, output, "l0_w_gemm", k, n, ()
 
 
 def write_json(path, data):
