@@ -176,6 +176,24 @@ class ProgramToFlowTests(unittest.TestCase):
             (row, col, _, _), (other_row, other_col, _, _) = tiles
             self.assertEqual((other_row, other_col), (row + 129, col))
 
+    def test_persistent_gemm_masks_the_final_column_chunk(self):
+        flow = compile_program(
+            REFERENCE / "example.progir",
+            dict(M=1, N=224, K=128, BM=64, BN=128, NUM_SMS=4, SPLIT_K=2),
+            (SRC.parent / "lib/linear").glob("gemm_*.flowir"),
+        )
+        arch = lower_flow(flow)
+        root = bound_resolver(arch.static, Resolver(EMPTY, {}))
+        active = tuple(r for r in arch.regions if bound_resolver(r.static, root).value("%__program_guard"))
+        tensors, _, ops = expand_arch(replace(arch, regions=active))
+        moved = {}
+        for op in ops:
+            if op.opcode in (A.NativeOpcode.TMA_LOAD.value, A.NativeOpcode.TMA_STORE.value):
+                _, column, _, width = op.tile
+                moved.setdefault(tensors[op.tensor].name, set()).add((column, width))
+        self.assertEqual(moved["B"], {(0, 64), (64, 64), (128, 64), (192, 32)})
+        self.assertEqual(moved["C"], {(col, 32) for col in range(0, 224, 32)})
+
     def test_generic_expression_folding_and_constraints(self):
         declarations = A.StaticDeclarations(
             (A.StaticParameter("K", A.DataType.INDEX, "64", "*"),),

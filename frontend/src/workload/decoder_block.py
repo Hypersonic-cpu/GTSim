@@ -1,5 +1,7 @@
 """Shared projection, pre-norm, dense FFN and grouped-MoE builders."""
 
+from .gemm import emit_gemm
+
 
 class DecoderBlock:
     def __init__(
@@ -49,17 +51,16 @@ class DecoderBlock:
     def gemm(self, label, x, rows, k, n):
         output = self.temp(label, rows, n)
         w = self.external(f"w_{label}", k, n)
-        implementation = "small_m_gemm_32_flow" if n % 64 else None
-        self.add(
-            label,
-            "small_m_gemm",
-            [x, w],
-            [output],
-            implementation=implementation,
-            M=rows,
-            K=k,
-            N=n,
-        )
+        key = ("bf16", self.sms, rows, n, k)
+        self.p.gemm_shapes[self.name(label)] = key
+        if schedule := self.p.gemm_schedules.get(key):
+            emit_gemm(self.p, self.name(label), x, w, output, rows, n, k, self.sms, schedule)
+        else:
+            implementation = "small_m_gemm_32_flow" if n % 64 else None
+            self.add(
+                label, "small_m_gemm", [x, w], [output],
+                implementation=implementation, M=rows, K=k, N=n,
+            )
         return output
 
     def grouped(self, label, x, rows, k, n, experts, ids, amap, cmap, arows):

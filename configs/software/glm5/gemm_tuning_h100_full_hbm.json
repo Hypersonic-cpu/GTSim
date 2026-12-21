@@ -1,0 +1,1089 @@
+{
+  "version": 1,
+  "profile": {
+    "architecture_sha256": "e0131e7aae5c35b54054cadaa7108577098e26b7789e0c483e9b8437e778002a",
+    "memory_sha256": "967e430a2f1bdefedc6d7367c002dc8d42765a27bbfa250974338c8eecae2d14"
+  },
+  "entries": [
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 1,
+      "n": 32,
+      "k": 6144,
+      "operators": [
+        "index_weights"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 64,
+        "split_k": 32
+      },
+      "cycles": 5401,
+      "reference_cycles": 100469
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 1,
+      "n": 128,
+      "k": 6144,
+      "operators": [
+        "index_k_projection"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 64,
+        "split_k": 32
+      },
+      "cycles": 6219,
+      "reference_cycles": 100594
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 1,
+      "n": 256,
+      "k": 6144,
+      "operators": [
+        "router_logits"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 64,
+        "split_k": 32
+      },
+      "cycles": 7184,
+      "reference_cycles": 108362
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 1,
+      "n": 576,
+      "k": 6144,
+      "operators": [
+        "kv_a"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 256,
+        "bk": 64,
+        "split_k": 32
+      },
+      "cycles": 10333,
+      "reference_cycles": 108362
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 1,
+      "n": 2048,
+      "k": 6144,
+      "operators": [
+        "q_a"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 128,
+        "bk": 64,
+        "split_k": 8
+      },
+      "cycles": 21964,
+      "reference_cycles": 108363
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 1,
+      "n": 4096,
+      "k": 2048,
+      "operators": [
+        "index_q_projection"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 128,
+        "bk": 64,
+        "split_k": 4
+      },
+      "cycles": 16598,
+      "reference_cycles": 37935
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 1,
+      "n": 4096,
+      "k": 6144,
+      "operators": [
+        "shared_gate_up"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 128,
+        "bk": 64,
+        "split_k": 4
+      },
+      "cycles": 38033,
+      "reference_cycles": 109039
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 1,
+      "n": 6144,
+      "k": 2048,
+      "operators": [
+        "shared_down"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 128,
+        "split_k": 1
+      },
+      "cycles": 21538,
+      "reference_cycles": 42320
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 1,
+      "n": 6144,
+      "k": 12288,
+      "operators": [
+        "dense_down"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 256,
+        "bk": 64,
+        "split_k": 4
+      },
+      "cycles": 103311,
+      "reference_cycles": 239464
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 1,
+      "n": 6144,
+      "k": 16384,
+      "operators": [
+        "attention_output"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 256,
+        "bk": 64,
+        "split_k": 4
+      },
+      "cycles": 135460,
+      "reference_cycles": 317990
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 1,
+      "n": 16384,
+      "k": 2048,
+      "operators": [
+        "q_b"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 128,
+        "bk": 64,
+        "split_k": 1
+      },
+      "cycles": 46953,
+      "reference_cycles": 50398
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 1,
+      "n": 24576,
+      "k": 6144,
+      "operators": [
+        "dense_gate_up"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 128,
+        "split_k": 1
+      },
+      "cycles": 197221,
+      "reference_cycles": 198917
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 8,
+      "n": 32,
+      "k": 6144,
+      "operators": [
+        "index_weights"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 64,
+        "split_k": 32
+      },
+      "cycles": 5512,
+      "reference_cycles": 100482
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 8,
+      "n": 128,
+      "k": 6144,
+      "operators": [
+        "index_k_projection"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 64,
+        "split_k": 32
+      },
+      "cycles": 6410,
+      "reference_cycles": 100621
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 8,
+      "n": 256,
+      "k": 6144,
+      "operators": [
+        "router_logits"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 64,
+        "split_k": 32
+      },
+      "cycles": 7475,
+      "reference_cycles": 109262
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 8,
+      "n": 576,
+      "k": 6144,
+      "operators": [
+        "kv_a"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 256,
+        "bk": 64,
+        "split_k": 32
+      },
+      "cycles": 11315,
+      "reference_cycles": 109262
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 8,
+      "n": 2048,
+      "k": 6144,
+      "operators": [
+        "q_a"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 128,
+        "bk": 64,
+        "split_k": 8
+      },
+      "cycles": 24042,
+      "reference_cycles": 109263
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 8,
+      "n": 4096,
+      "k": 2048,
+      "operators": [
+        "index_q_projection"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 128,
+        "split_k": 1
+      },
+      "cycles": 20583,
+      "reference_cycles": 38296
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 8,
+      "n": 4096,
+      "k": 6144,
+      "operators": [
+        "shared_gate_up"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 128,
+        "bk": 64,
+        "split_k": 4
+      },
+      "cycles": 43229,
+      "reference_cycles": 109976
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 8,
+      "n": 6144,
+      "k": 2048,
+      "operators": [
+        "shared_down"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 128,
+        "split_k": 1
+      },
+      "cycles": 21781,
+      "reference_cycles": 42686
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 8,
+      "n": 6144,
+      "k": 12288,
+      "operators": [
+        "dense_down"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 128,
+        "split_k": 1
+      },
+      "cycles": 106215,
+      "reference_cycles": 240992
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 8,
+      "n": 6144,
+      "k": 16384,
+      "operators": [
+        "attention_output"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 128,
+        "split_k": 1
+      },
+      "cycles": 139606,
+      "reference_cycles": 320334
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 8,
+      "n": 16384,
+      "k": 2048,
+      "operators": [
+        "q_b"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 128,
+        "bk": 64,
+        "split_k": 1
+      },
+      "cycles": 47084,
+      "reference_cycles": 50926
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 8,
+      "n": 24576,
+      "k": 6144,
+      "operators": [
+        "dense_gate_up"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 128,
+        "split_k": 1
+      },
+      "cycles": 197710,
+      "reference_cycles": 198706
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 16,
+      "n": 32,
+      "k": 6144,
+      "operators": [
+        "index_weights"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 64,
+        "split_k": 32
+      },
+      "cycles": 5617,
+      "reference_cycles": 100497
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 16,
+      "n": 128,
+      "k": 6144,
+      "operators": [
+        "index_k_projection"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 64,
+        "split_k": 32
+      },
+      "cycles": 6714,
+      "reference_cycles": 100651
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 16,
+      "n": 256,
+      "k": 6144,
+      "operators": [
+        "router_logits"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 64,
+        "split_k": 32
+      },
+      "cycles": 8003,
+      "reference_cycles": 110262
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 16,
+      "n": 576,
+      "k": 6144,
+      "operators": [
+        "kv_a"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 256,
+        "bk": 64,
+        "split_k": 32
+      },
+      "cycles": 14164,
+      "reference_cycles": 110262
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 16,
+      "n": 2048,
+      "k": 6144,
+      "operators": [
+        "q_a"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 128,
+        "bk": 64,
+        "split_k": 8
+      },
+      "cycles": 27691,
+      "reference_cycles": 110264
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 16,
+      "n": 4096,
+      "k": 2048,
+      "operators": [
+        "index_q_projection"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 128,
+        "split_k": 1
+      },
+      "cycles": 20999,
+      "reference_cycles": 38699
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 16,
+      "n": 4096,
+      "k": 6144,
+      "operators": [
+        "shared_gate_up"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 128,
+        "bk": 64,
+        "split_k": 4
+      },
+      "cycles": 50024,
+      "reference_cycles": 111019
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 16,
+      "n": 6144,
+      "k": 2048,
+      "operators": [
+        "shared_down"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 128,
+        "split_k": 1
+      },
+      "cycles": 22182,
+      "reference_cycles": 43095
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 16,
+      "n": 6144,
+      "k": 12288,
+      "operators": [
+        "dense_down"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 128,
+        "split_k": 1
+      },
+      "cycles": 110713,
+      "reference_cycles": 243227
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 16,
+      "n": 6144,
+      "k": 16384,
+      "operators": [
+        "attention_output"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 128,
+        "split_k": 1
+      },
+      "cycles": 146399,
+      "reference_cycles": 323216
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 16,
+      "n": 16384,
+      "k": 2048,
+      "operators": [
+        "q_b"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 128,
+        "bk": 64,
+        "split_k": 1
+      },
+      "cycles": 47212,
+      "reference_cycles": 51029
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 16,
+      "n": 24576,
+      "k": 6144,
+      "operators": [
+        "dense_gate_up"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 256,
+        "bk": 64,
+        "split_k": 1
+      },
+      "cycles": 198213,
+      "reference_cycles": 198887
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 32,
+      "n": 32,
+      "k": 6144,
+      "operators": [
+        "index_weights"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 64,
+        "split_k": 32
+      },
+      "cycles": 5846,
+      "reference_cycles": 100527
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 32,
+      "n": 128,
+      "k": 6144,
+      "operators": [
+        "index_k_projection"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 64,
+        "split_k": 32
+      },
+      "cycles": 7343,
+      "reference_cycles": 100711
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 32,
+      "n": 256,
+      "k": 6144,
+      "operators": [
+        "router_logits"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 64,
+        "split_k": 32
+      },
+      "cycles": 9155,
+      "reference_cycles": 112262
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 32,
+      "n": 576,
+      "k": 6144,
+      "operators": [
+        "kv_a"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 256,
+        "bk": 64,
+        "split_k": 32
+      },
+      "cycles": 18012,
+      "reference_cycles": 112262
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 32,
+      "n": 2048,
+      "k": 6144,
+      "operators": [
+        "q_a"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 128,
+        "bk": 64,
+        "split_k": 8
+      },
+      "cycles": 35868,
+      "reference_cycles": 112267
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 32,
+      "n": 4096,
+      "k": 2048,
+      "operators": [
+        "index_q_projection"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 128,
+        "split_k": 1
+      },
+      "cycles": 21888,
+      "reference_cycles": 39507
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 32,
+      "n": 4096,
+      "k": 6144,
+      "operators": [
+        "shared_gate_up"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 128,
+        "split_k": 1
+      },
+      "cycles": 58192,
+      "reference_cycles": 113107
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 32,
+      "n": 6144,
+      "k": 2048,
+      "operators": [
+        "shared_down"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 128,
+        "split_k": 1
+      },
+      "cycles": 22975,
+      "reference_cycles": 43921
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 32,
+      "n": 6144,
+      "k": 12288,
+      "operators": [
+        "dense_down"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 128,
+        "split_k": 1
+      },
+      "cycles": 111867,
+      "reference_cycles": 246810
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 32,
+      "n": 6144,
+      "k": 16384,
+      "operators": [
+        "attention_output"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 128,
+        "split_k": 1
+      },
+      "cycles": 147402,
+      "reference_cycles": 327989
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 32,
+      "n": 16384,
+      "k": 2048,
+      "operators": [
+        "q_b"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 128,
+        "bk": 64,
+        "split_k": 1
+      },
+      "cycles": 47661,
+      "reference_cycles": 51880
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 32,
+      "n": 24576,
+      "k": 6144,
+      "operators": [
+        "dense_gate_up"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 256,
+        "bk": 64,
+        "split_k": 1
+      },
+      "cycles": 198792,
+      "reference_cycles": 199560
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 64,
+      "n": 32,
+      "k": 6144,
+      "operators": [
+        "index_weights"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 64,
+        "split_k": 32
+      },
+      "cycles": 6348,
+      "reference_cycles": 100588
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 64,
+      "n": 128,
+      "k": 6144,
+      "operators": [
+        "index_k_projection"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 64,
+        "split_k": 32
+      },
+      "cycles": 8608,
+      "reference_cycles": 101398
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 64,
+      "n": 256,
+      "k": 6144,
+      "operators": [
+        "router_logits"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 64,
+        "split_k": 32
+      },
+      "cycles": 13181,
+      "reference_cycles": 116362
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 64,
+      "n": 576,
+      "k": 6144,
+      "operators": [
+        "kv_a"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 64,
+        "split_k": 16
+      },
+      "cycles": 23872,
+      "reference_cycles": 116362
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 64,
+      "n": 2048,
+      "k": 6144,
+      "operators": [
+        "q_a"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 128,
+        "bk": 64,
+        "split_k": 8
+      },
+      "cycles": 52228,
+      "reference_cycles": 116370
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 64,
+      "n": 4096,
+      "k": 2048,
+      "operators": [
+        "index_q_projection"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 128,
+        "split_k": 1
+      },
+      "cycles": 23499,
+      "reference_cycles": 41154
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 64,
+      "n": 4096,
+      "k": 6144,
+      "operators": [
+        "shared_gate_up"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 128,
+        "split_k": 1
+      },
+      "cycles": 61945,
+      "reference_cycles": 117378
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 64,
+      "n": 6144,
+      "k": 2048,
+      "operators": [
+        "shared_down"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 128,
+        "split_k": 1
+      },
+      "cycles": 24978,
+      "reference_cycles": 45623
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 64,
+      "n": 6144,
+      "k": 12288,
+      "operators": [
+        "dense_down"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 128,
+        "split_k": 1
+      },
+      "cycles": 119681,
+      "reference_cycles": 254600
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 64,
+      "n": 6144,
+      "k": 16384,
+      "operators": [
+        "attention_output"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 128,
+        "split_k": 1
+      },
+      "cycles": 157513,
+      "reference_cycles": 338296
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 64,
+      "n": 16384,
+      "k": 2048,
+      "operators": [
+        "q_b"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 128,
+        "bk": 64,
+        "split_k": 1
+      },
+      "cycles": 49445,
+      "reference_cycles": 53899
+    },
+    {
+      "dtype": "bf16",
+      "sms": 132,
+      "m": 64,
+      "n": 24576,
+      "k": 6144,
+      "operators": [
+        "dense_gate_up"
+      ],
+      "schedule": {
+        "bm": 64,
+        "bn": 256,
+        "bk": 64,
+        "split_k": 1
+      },
+      "cycles": 201002,
+      "reference_cycles": 201769
+    }
+  ]
+}

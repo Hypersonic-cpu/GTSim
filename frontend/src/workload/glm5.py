@@ -418,7 +418,7 @@ def checkpoint_layers(model, layers, splits=ATTENTION_SPLITS):
 
 
 def assemble(model, trace, routes, layers, row, queries, layout, index_layout, tier, sms,
-             *, layer_plan=None):
+             *, layer_plan=None, gemm_schedules=None):
     if layer_plan is None:
         if not layers or layers != list(range(layers[0], layers[-1]+1)):
             raise ValueError("Select a contiguous layer interval")
@@ -433,7 +433,7 @@ def assemble(model, trace, routes, layers, row, queries, layout, index_layout, t
     phase = trace.metadata["inference_stage"]
     program = decoder_program(
         model, "glm5_decode" if phase == "decode" else "glm5_prefill_window",
-        queries, trace.metadata["context_length"],
+        queries, trace.metadata["context_length"], gemm_schedules,
     )
     output = append_invocation(
         program, model, trace, routes, layer_plan, row, positions, layout, index_layout,
@@ -442,8 +442,8 @@ def assemble(model, trace, routes, layers, row, queries, layout, index_layout, t
     return program, output
 
 
-def decoder_program(model, name, queries, context):
-    program = Program(name)
+def decoder_program(model, name, queries, context, gemm_schedules=None):
+    program = Program(name, gemm_schedules)
     hq = model["num_attention_heads"]
     program.parameter("HEAD_IDS", "index_list", list(range(hq))*queries)
     program.parameter("HEAD_ROWS_MAP", "index_list", list(range(queries*hq)))
@@ -500,6 +500,7 @@ def assemble_decode(
     radix_scans,
     refinement,
     index_key_alignment=1,
+    gemm_schedules=None,
 ):
     layers = list(layer_plan)
     if not layers or layer_plan[layers[0]].index_source != layers[0]:
@@ -513,7 +514,7 @@ def assemble_decode(
         raise ValueError("variable and short contexts require the SGLang DSA path")
     history = max(histories)
     context = history + steps
-    program = decoder_program(model, "glm5_decode", requests, context)
+    program = decoder_program(model, "glm5_decode", requests, context, gemm_schedules)
     selections = SelectionHistory(providers)
     read_contexts = {}
     for step in range(steps):

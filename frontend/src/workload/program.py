@@ -2,12 +2,14 @@
 
 
 class Program:
-    def __init__(self, name):
+    def __init__(self, name, gemm_schedules=None):
         self.name = name
         self.parameters = {}
         self.tensors = {}
         self.roles = {}
         self.launches = []
+        self.gemm_schedules = gemm_schedules or {}
+        self.gemm_shapes = {}
         self.attention_work_items = {}
 
     def parameter(self, name, dtype, value):

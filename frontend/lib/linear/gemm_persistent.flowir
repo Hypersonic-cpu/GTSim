@@ -7,9 +7,9 @@ flow.kernel @gemm_persistent_flow schedule<explicit> target<sm90> origin<@gemm_p
   static.param %BN : index range[64, 256]
   static.param %BK : index range[16, 256]
   static.param %SPLIT_K : index range[1, *]
-  static.require <%BM divisible_by 64, %BN divisible_by 64, %BK divisible_by 16, %N divisible_by %BN, %K divisible_by (%BK*%SPLIT_K)>
+  static.require <%BM divisible_by 64, %BN divisible_by 64, %BK divisible_by 16, %N divisible_by 32, %K divisible_by (%BK*%SPLIT_K)>
   static.let %m_tiles = ceildiv(%M,%BM)
-      %n_tiles = floordiv(%N,%BN)
+      %n_tiles = ceildiv(%N,%BN)
       %split_width = floordiv(%K,%SPLIT_K)
       %k_count = floordiv(%split_width,%BK)
       %task_count = %m_tiles*%n_tiles*%SPLIT_K
@@ -26,6 +26,7 @@ flow.kernel @gemm_persistent_flow schedule<explicit> target<sm90> origin<@gemm_p
       %local_tile = %tile-%group_start*%m_tiles
       %row = floordiv(%local_tile,%group_width)
       %column = (%group_start + %local_tile mod %group_width)*%BN
+      %live_cols = %BN if not (%N mod %BN) else min(%BN,%N-%column)
       %a_row = %row*%BM
       %c_row = %split*%M+%a_row
       %k_row = %split*%split_width+%k*%BK
@@ -103,11 +104,11 @@ flow.kernel @gemm_persistent_flow schedule<explicit> target<sm90> origin<@gemm_p
         generation_counts_per_wave[ceildiv(%k_count,2), floordiv(%k_count,2)] {
       flow.acquire @acquire scope<pipeline> slots[%ab_stage.s(%k mod 2)] after[@matmul.complete:buffer_reuse]
       %load_A, !load_A_ready = flow.load_async @load_A @A[%a_row, %k_row]<live_rowsxBK> by %producer after[@matmul.complete:buffer_reuse, @load_A.complete:previous_load, @load_B.complete:previous_load] requires<bulk_copy> : tensor<live_rowsxBKx%INPUT_DTYPE>
-      %load_B, !load_B_ready = flow.load_async @load_B @B[%k_row, %column]<BKxBN> by %producer after[@matmul.complete:buffer_reuse, @load_A.complete:previous_load, @load_B.complete:previous_load] requires<bulk_copy> : tensor<BKxBNx%INPUT_DTYPE>
+      %load_B, !load_B_ready = flow.load_async @load_B @B[%k_row, %column]<BKxlive_cols> by %producer after[@matmul.complete:buffer_reuse, @load_A.complete:previous_load, @load_B.complete:previous_load] requires<bulk_copy> : tensor<BKxlive_colsx%INPUT_DTYPE>
       %matmul, !matmul_done = flow.matmul @matmul reads[%load_A, %load_B, %matmul.prev<zero>] on_tile<@C[%c_row, %column]<BMxBN>> by %matrix after[@load_A.ready:load_A, @load_B.ready:load_B, @matmul.complete:previous_fragment, @store.complete:previous_tile_store] requires<matrix.mma> : tensor<BMxBNxfp32>
       flow.release @release slots[%ab_stage.s(%k mod 2)] after[@matmul.complete:warp_tail]
     }
-    !store_done = flow.store_async @store reads[%matmul] cast<%OUTPUT_DTYPE> to @C[%c_row, %column]<live_rowsxBN> by %producer after[@matmul.complete:warp_tail, @matmul.complete:final_round, @store.issue:previous_chunk] requires<bulk_copy>
+    !store_done = flow.store_async @store reads[%matmul] cast<%OUTPUT_DTYPE> to @C[%c_row, %column]<live_rowsxlive_cols> by %producer after[@matmul.complete:warp_tail, @matmul.complete:final_round, @store.issue:previous_chunk] requires<bulk_copy>
   }
 }
 

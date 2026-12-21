@@ -55,7 +55,18 @@ def bind_launch_geometry(region, program_static):
         )
         for buffer in region.buffers
     )
-    return bind_data_types(replace(region, config=config, buffers=buffers), resolver)
+    ops = []
+    for op in region.ops:
+        if op.kind in (A.OpKind.COPY, A.OpKind.STORE) and op.region:
+            rows, columns = op.region.shape
+            if isinstance(columns, str) and columns.isidentifier():
+                width = resolver.scalar(f"%{columns}")
+                if isinstance(width, int):
+                    op = replace(op, region=replace(op.region, shape=(rows, width)))
+        ops.append(op)
+    return bind_data_types(
+        replace(region, config=config, buffers=buffers, ops=tuple(ops)), resolver
+    )
 
 
 def lower_flow(flow):

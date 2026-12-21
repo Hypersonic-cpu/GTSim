@@ -26,6 +26,15 @@ def region(source, row, column, shape):
     )
 
 
+def copy_chunks(columns, width):
+    extent = f"%{columns}" if isinstance(columns, str) and columns.isidentifier() else columns
+    if isinstance(columns, int) and columns % width == 0:
+        last_width = width
+    else:
+        last_width = f"min({width},{extent}-%chunk*{width})"
+    return (loop("chunk", f"ceildiv({extent},{width})"),), last_width
+
+
 def _select(op, flow, operand_positions):
     p = flow.config
     bm, bn, bk = p.tile_shape
@@ -39,8 +48,7 @@ def _select(op, flow, operand_positions):
         r, c = (v.expression for v in source.offsets)
         columns = source.shape[1]
         chunked = operand_positions[op.id] == 1
-        loops = (loop("chunk", f"ceildiv({columns},{mn})"),) if chunked else ()
-        width = mn if chunked else columns
+        loops, width = copy_chunks(columns, mn) if chunked else ((), columns)
         steps.append(
             A.NativeStep(
                 A.NativeOpcode.TMA_LOAD,
@@ -129,13 +137,17 @@ def _select(op, flow, operand_positions):
             )
         )
         tensor = next(t for t in flow.tensors if t.id == op.region.tensor)
+        loops, width = copy_chunks(op.region.shape[1], mn)
         steps.append(
             A.NativeStep(
                 A.NativeOpcode.TMA_STORE,
                 A.ExecutionResource.STORE,
                 index(p.producer_warp),
-                (loop("chunk", f"ceildiv({bn},{mn})"),),
-                region(op.region, r, f"({c}) + %chunk*{mn}", (op.region.shape[0], mn)),
+                loops,
+                region(
+                    op.region, r, f"({c}) + %chunk*{mn}",
+                    (op.region.shape[0], width),
+                ),
                 op.cast,
                 dimension(op.region.parent_row_stride or tensor.shape[1]),
                 final,

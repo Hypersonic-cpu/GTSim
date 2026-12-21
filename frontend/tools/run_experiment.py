@@ -9,6 +9,7 @@ import sys
 import yaml
 
 import run_qwen_simulations
+from workload.gemm import load_schedules
 from workload.placement import resolve_placement
 from workload.report import summarize
 from workload.selection import SELECTION_FIELDS, selection_digest, selection_provider
@@ -42,7 +43,7 @@ def layer_metadata(layer_plan):
     }
 
 
-def trace_window(options, inputs, layer_specs=None):
+def trace_window(options, inputs, layer_specs=None, *, gemm_schedules=None):
     from workload.glm5 import assemble, checkpoint_layers, read_routes
     from workload.glm5_trace import load_model, load_trace, sha256
     from workload.layers import MOE_FFN, decoder_layers
@@ -103,6 +104,7 @@ def trace_window(options, inputs, layer_specs=None):
         "HBM",
         sms,
         layer_plan=resolved_layers,
+        gemm_schedules=gemm_schedules,
     )
     params = program.bindings()
     selected = []
@@ -144,7 +146,10 @@ def trace_window(options, inputs, layer_specs=None):
     )
 
 
-def decoder(options, inputs, execution, layer_specs=None, index_key_alignment=1):
+def decoder(
+    options, inputs, execution, layer_specs=None, index_key_alignment=1, *,
+    gemm_schedules=None,
+):
     from workload.glm5 import assemble_decode, checkpoint_layers
     from workload.glm5_trace import load_model, sha256
     from workload.layers import decoder_layers
@@ -274,6 +279,7 @@ def decoder(options, inputs, execution, layer_specs=None, index_key_alignment=1)
         radix_scans=scans,
         refinement=refinement,
         index_key_alignment=index_key_alignment,
+        gemm_schedules=gemm_schedules,
     )
     params = program.bindings()
     return (
@@ -351,6 +357,7 @@ def main():
                 "inputs",
                 "execution",
                 "measure_selector",
+                "gemm_tuning",
             },
         )
         software_path = Path(config["software"])
@@ -380,6 +387,20 @@ def main():
             raise ValueError("indexer request alignment requires a batched DSA decoder")
         if ("program" in software) == ("builder" in software):
             raise ValueError("software requires exactly one of program and builder")
+        architecture = Path(hardware["architecture"])
+        memory = Path(hardware["memory"])
+        tuning_path = None
+        gemm_schedules = None
+        if "gemm_tuning" in config:
+            if software.get("builder") not in {
+                "glm5.trace_window", "glm5.synthetic_decode",
+                "decoder.pre_norm_residual", "decoder.checkpoint",
+            }:
+                raise ValueError("gemm_tuning requires a GLM decoder builder")
+            if "HBF" in placements.values():
+                raise ValueError("gemm_tuning requires Full-HBM placement")
+            tuning_path = Path(config["gemm_tuning"])
+            gemm_schedules = load_schedules(tuning_path, architecture, memory)
         generated = None
         workload = {}
         roles = mapping(software.get("tensor_roles", {}), "software.tensor_roles")
@@ -392,7 +413,8 @@ def main():
                         "a trace window defines its execution through parameters"
                     )
                 generated, parameters, roles, workload = trace_window(
-                    parameters, config.get("inputs", {}), software.get("layers")
+                    parameters, config.get("inputs", {}), software.get("layers"),
+                    gemm_schedules=gemm_schedules,
                 )
             elif software["builder"] in {
                 "glm5.synthetic_decode",
@@ -418,6 +440,7 @@ def main():
                     config.get("execution", {}),
                     layer_specs,
                     index_key_alignment,
+                    gemm_schedules=gemm_schedules,
                 )
             elif software["builder"] == "kimi.forward":
                 from workload.kimi import forward_from_config
@@ -446,8 +469,6 @@ def main():
                 raise ValueError(
                     "a fixed program supplies inputs and execution through parameters"
                 )
-        architecture = Path(hardware["architecture"])
-        memory = Path(hardware["memory"])
         files = (
             (architecture, memory, args.runner)
             if generated is not None
@@ -496,6 +517,12 @@ def main():
                 "records": selected,
             },
         )
+    tuning_metadata = {}
+    if tuning_path is not None:
+        tuning_metadata["gemm_tuning"] = {
+            "path": str(tuning_path),
+            "sha256": run_qwen_simulations.sha(tuning_path),
+        }
     write_json(
         args.out / "resolved_config.json",
         {
@@ -507,6 +534,7 @@ def main():
             "tensor_roles": roles,
             "workload": workload,
             "software_sha256": run_qwen_simulations.sha(software_path),
+            **tuning_metadata,
             "workload_sha256": run_qwen_simulations.sha(source),
             "parameters_sha256": run_qwen_simulations.sha(parameter_file),
             "execution": config.get("execution"),
