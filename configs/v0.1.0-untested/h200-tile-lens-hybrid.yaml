@@ -25,7 +25,7 @@ d2dlink:
 hbf:
   backend: flashlab
   page_reads: true
-  stride_prefetch: true
+  oracle_prefetch: true
   address_mapping_policy: megapage_round_robin
   align_tensors_to_command_group: false
   queue_capacity: 65536
@@ -43,8 +43,9 @@ hbf:
     command_interval_ns: 2
     transfer_bandwidth_GBps_per_stack: 819.2
     internal_payload_GBps_per_stack: 2048
-    pending_pages_per_channel: 64
-    queue_bytes_per_stack: 4194304
+    pending_pages_per_channel: 128
+    mshrs_per_stack: 2048
+    queue_bytes_per_stack: 8388608
   controller:
     geometry: grouped_planes
     stacks: 6

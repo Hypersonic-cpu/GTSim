@@ -35,21 +35,37 @@ def workload(model, batch, operator):
                   GemmSchedule(**entry["schedule"]))
         return program, "C", "B", k, n, ()
     if model == "llama":
-        k, n = 8192, 28672
+        k, n, split_k = {
+            None: (8192, 28672, 1),
+            "gate-up": (8192, 28672, 1),
+            "down": (28672, 8192, 4),
+            "qkv": (8192, 10240, 4),
+            "o": (8192, 8192, 4),
+        }[operator]
+        bn = 128 if operator in {"down", "qkv", "o"} or (operator == "gate-up" and batch < 64) else 64
         program.tensor("A", batch, k, "fp16", external=True)
         program.tensor("B", k, n, "fp16", external=True)
         program.tensor("C", batch, n, "fp16")
         emit_gemm(program, "gemm", "A", "B", "C", batch, n, k, 132,
-                  GemmSchedule(64, 64, 64), dtype="fp16")
+                  GemmSchedule(64, bn, 64, split_k), dtype="fp16")
         return program, "C", "B", k, n, ()
-    k, n, experts, topk = 2048, 1536, 128, 8
+    k, n = (768, 2048) if operator == "down" else (2048, 1536)
+    experts, topk = 128, 8
     random = Random(17)
     ids = sorted(expert for _ in range(batch)
                  for expert in random.sample(range(experts), topk))
     rows = len(ids)
-    program.tensor("A", rows, k, external=True)
+    program.tensor("A", rows, k, "fp16" if operator else "bf16", external=True)
     expert_ids = program.parameter("IDS", "index_list", ids)
     mapping = program.parameter("MAP", "index_list", list(range(rows)))
+    if operator:
+        program.tensor("B", experts * k, n, "fp16", external=True)
+        program.tensor("C", rows, n, "fp16")
+        program.launch("gemm", "grouped_gemm", ["A", "B"], ["C"],
+                       NUM_SMS=132, M=rows, K=k, N=n, E=experts, IDS=expert_ids,
+                       A_MAP=mapping, C_MAP=mapping, A_ROWS=rows,
+                       BM=64, BN=256, BK=128, INPUT_DTYPE='"fp16"', OUTPUT_DTYPE='"fp16"')
+        return program, "C", "B", k, n, ()
     block = DecoderBlock(program, {"hidden_size": k, "rms_norm_eps": 1e-5},
                          0, batch, 132)
     output = block.grouped("gemm", "A", rows, k, n, experts, expert_ids,
@@ -80,7 +96,7 @@ def run(args, trial):
     control = controls[0] if controls else None
     prefix = model if operator is None else f"{model}-{operator}"
     folder = args.out / (f"{prefix}-b{batch}-{layout}-prefetch{int(prefetch)}"
-                         if control is None else control)
+                         if control in {None, "oracle"} else control)
     folder.mkdir(parents=True, exist_ok=True)
     program, output, weight, k, n, geometry = workload(model, batch, operator)
     source = folder / "gemm.progir"
@@ -106,6 +122,7 @@ def run(args, trial):
         profile = dict(args.hybrid_config)
         profile["hbf"] = dict(profile["hbf"])
         profile["hbf"]["stride_prefetch"] = prefetch
+        profile["hbf"]["oracle_prefetch"] = control == "oracle"
         if control in {"E1", "E2", "E3"}:
             profile["hbf"]["backend"] = "streaming"
             profile["hbf"]["streaming_internal_GBps_per_stack"] = 2048
@@ -161,6 +178,7 @@ def main():
     parser.add_argument("--channel-interleave", action="store_true")
     parser.add_argument("--bdp-queues", action="store_true")
     parser.add_argument("--llama-b64-matrix", action="store_true")
+    parser.add_argument("--paper-gemm-matrix", action="store_true")
     parser.add_argument("--jobs", type=int, default=6)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--frontend-workers", type=int, default=4)
@@ -178,6 +196,15 @@ def main():
         for layout in args.layouts
         for prefetch in ((False,) if layout == "hbm" else (False, True))
     ]
+    if args.paper_gemm_matrix:
+        cases = [
+            (model, batch, operator, layout, False, control)
+            for model, operators in (("qwen", ("gate-up", "down")),
+                                      ("llama", ("gate-up", "down", "qkv", "o")))
+            for operator in operators
+            for batch in (args.batches or (4, 16, 64))
+            for layout, control in (("hbm", None), ("tile", "oracle"))
+        ]
     if args.llama_b64_matrix:
         cases = [
             ("llama", 64, None, layout, stride, control)
