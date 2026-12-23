@@ -117,7 +117,10 @@ def run(args, trial):
         if layout != "row":
             dims = (64, 32) if layout == "tile" else (min(2048, k & -k), 1)
             sidecar = folder / "layout.json"
-            write_json(sidecar, {weight: dict(tile_k=dims[0], tile_n=dims[1], matrix_k=k)})
+            weight_layout = dict(tile_k=dims[0], tile_n=dims[1], matrix_k=k)
+            if layout == "tile" and (padding := getattr(args, "column_padding_tiles", 0)):
+                weight_layout["column_padding_tiles"] = padding
+            write_json(sidecar, {weight: weight_layout})
             argv.extend(("--tensor-layouts", str(sidecar)))
         profile = dict(args.hybrid_config)
         profile["hbf"] = dict(profile["hbf"])
@@ -176,6 +179,7 @@ def main():
                         default=("hbm", "row", "column", "tile"))
     parser.add_argument("--hybrid-profile", type=Path, default=HYBRID)
     parser.add_argument("--channel-interleave", action="store_true")
+    parser.add_argument("--column-padding-tiles", type=int, default=0)
     parser.add_argument("--bdp-queues", action="store_true")
     parser.add_argument("--llama-b64-matrix", action="store_true")
     parser.add_argument("--paper-gemm-matrix", action="store_true")
@@ -185,6 +189,8 @@ def main():
     args = parser.parse_args()
     if min(args.jobs, args.threads, args.frontend_workers, *(args.batches or ())) < 1:
         parser.error("all counts must be positive")
+    if args.column_padding_tiles < 0:
+        parser.error("column padding must be nonnegative")
     args.hybrid_config = yaml.safe_load(args.hybrid_profile.read_text())
     if args.bdp_queues:
         provision_prefetch_queues(args.hybrid_config)

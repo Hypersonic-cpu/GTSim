@@ -169,7 +169,7 @@ inline int bytes_per_element(DataType type) {
 
 // Both the tile grid and elements within a tile are column-major.
 struct TileMajorLayout {
-    std::uint64_t tile_k{}, tile_n{}, matrix_k{};
+    std::uint64_t tile_k{}, tile_n{}, matrix_k{}, column_padding_tiles{};
     bool operator==(const TileMajorLayout&) const = default;
 
     static std::uint64_t tile_count(std::uint64_t extent, std::uint64_t tile) {
@@ -183,10 +183,17 @@ struct TileMajorLayout {
         return x * y;
     }
 
+    std::uint64_t column_stride_tiles() const {
+        const auto tiles = tile_count(matrix_k, tile_k);
+        if (column_padding_tiles > std::numeric_limits<std::uint64_t>::max() - tiles)
+            throw std::overflow_error("tile-major column stride overflow");
+        return tiles + column_padding_tiles;
+    }
+
     std::uint64_t storage_elements(std::uint64_t rows, std::uint64_t width) const {
         if (!matrix_k || rows % matrix_k)
             throw std::invalid_argument("invalid tile-major matrix height");
-        return multiply(multiply(rows / matrix_k, multiply(tile_count(matrix_k, tile_k), tile_k)),
+        return multiply(multiply(rows / matrix_k, multiply(column_stride_tiles(), tile_k)),
                         multiply(tile_count(width, tile_n), tile_n));
     }
 
@@ -194,9 +201,9 @@ struct TileMajorLayout {
                          std::uint64_t width) const {
         const auto matrix = k / matrix_k;
         k %= matrix_k;
-        const auto k_tiles = tile_count(matrix_k, tile_k);
-        const auto tiles_per_matrix = k_tiles * tile_count(width, tile_n);
-        const auto tile = matrix * tiles_per_matrix + (n / tile_n) * k_tiles + k / tile_k;
+        const auto column_stride = column_stride_tiles();
+        const auto tiles_per_matrix = column_stride * tile_count(width, tile_n);
+        const auto tile = matrix * tiles_per_matrix + (n / tile_n) * column_stride + k / tile_k;
         return tile * tile_k * tile_n + (n % tile_n) * tile_k + k % tile_k;
     }
 };
@@ -353,10 +360,9 @@ public:
                                         std::to_string(tensor.id));
         }
         if (const auto& layout = tensor.tile_major) {
-            const auto [tk, tn, mk] = *layout;
             if (!tensor.read_only || !tensor.preloaded ||
-                tensor.shape.size() != 2 || !tk || !tn || !mk ||
-                tensor.shape[0] % mk ||
+                tensor.shape.size() != 2 || !layout->tile_k || !layout->tile_n ||
+                !layout->matrix_k || tensor.shape[0] % layout->matrix_k ||
                 tensor.strides !=
                     std::vector<std::uint64_t>{tensor.shape[1], 1})
                 throw std::invalid_argument("invalid tile-major tensor: " +

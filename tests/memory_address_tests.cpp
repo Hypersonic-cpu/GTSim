@@ -72,6 +72,12 @@ int main() {
         require(memory.statistics(16).hbm.request_count == 1,
                 "merged HBF-tagged access must use FullHBM's single controller");
 
+        const TileMajorLayout padded{64, 32, 128, 3};
+        require(padded.storage_elements(256, 64) == 40960 &&
+                    padded.offset(0, 32, 64) == 10240 &&
+                    padded.offset(128, 0, 64) == 20480,
+                "column padding must separate columns and preserve expert boundaries");
+
         const auto& weights = tensors.allocate_tensor(
             8, "weights", {64, 64}, {64, 1}, DataType::BF16, MemoryTier::HBF,
             true, true, TileMajorLayout{64, 32, 64});

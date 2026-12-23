@@ -36,6 +36,11 @@ class TileLayoutTests(unittest.TestCase):
         self.assertEqual(layout.storage_elements((160, 33)), 16384)
         self.assertEqual(set(layout.pages(33, 79, 31, 2, 2)), {1, 3, 4, 6})
 
+    def test_column_padding_is_not_part_of_any_page_request(self):
+        layout = A.TileMajorLayout(64, 32, 128, column_padding_tiles=3)
+        self.assertEqual(layout.storage_elements((256, 64)), 40960)
+        self.assertEqual(list(layout.pages(64, 127, 31, 2, 2)), [1, 6, 10, 15])
+
     def test_no_partial_expert_layout(self):
         with self.assertRaises(ValueError):
             A.TileMajorLayout(16, 128, 32).validate((48, 256))
