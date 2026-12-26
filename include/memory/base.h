@@ -155,7 +155,9 @@ public:
     virtual std::vector<MemoryBandwidthSample> bandwidth_samples() const {
         return {};
     }
-    virtual std::size_t read_channel(std::uint64_t) { return 0; }
+    virtual std::size_t read_channel(std::uint64_t) {
+        return 0;
+    }
     virtual void promote_read(std::uint64_t) {}
     virtual bool supports_sram_paths() const {
         return false;

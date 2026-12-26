@@ -127,7 +127,7 @@ Scheduler::try_issue_from_warp(int warp_id, int current_cycle,
         return {nullptr, nullptr};
     }
 
-    auto& ready_queue = ready_warp[warp_id];
+    auto& ready_queue = ready_queue_for(warp_id);
 
     while (!ready_queue.empty()) {
         DAGNode* front = ready_queue.front();
@@ -481,7 +481,7 @@ std::vector<DAGNode*> Scheduler::schedule(int current_cycle,
             if (warp_id % 4 != 0) {
                 continue;
             }
-            auto& leader_queue = ready_warp[warp_id];
+            auto& leader_queue = ready_queue_for(warp_id);
             while (!leader_queue.empty()) {
                 DAGNode* front = leader_queue.front();
                 if (front->finished || (front->total_transactions > 0 &&
@@ -527,7 +527,7 @@ std::vector<DAGNode*> Scheduler::schedule(int current_cycle,
             for (int i = 0; i < group_size; ++i) {
                 Scheduler* sched = scheds[i];
                 sched->ensure_pipeline_map();
-                auto& q = sched->ready_warp[warp_ids[i]];
+                auto& q = sched->ready_queue_for(warp_ids[i]);
                 while (!q.empty()) {
                     DAGNode* front = q.front();
                     if (front->finished || (front->total_transactions > 0 &&
@@ -575,7 +575,7 @@ std::vector<DAGNode*> Scheduler::schedule(int current_cycle,
             issued.reserve(group_size);
             for (int i = 0; i < group_size; ++i) {
                 Scheduler* sched = scheds[i];
-                auto& q = sched->ready_warp[warp_ids[i]];
+                auto& q = sched->ready_queue_for(warp_ids[i]);
                 if (!q.empty() && q.front() == nodes[i]) {
                     q.pop_front();
                 }

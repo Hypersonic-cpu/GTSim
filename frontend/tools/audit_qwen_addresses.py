@@ -68,7 +68,9 @@ def audit(parameters):
                 group = parameters["HQ"] // parameters["HKV"]
                 heads_per_tile = args["R"]
                 tiles_per_head = (group + heads_per_tile - 1) // heads_per_tile
-                request, local = divmod(cta // args["S"], parameters["HKV"] * tiles_per_head)
+                request, local = divmod(
+                    cta // args["S"], parameters["HKV"] * tiles_per_head
+                )
                 kv_head, head_tile = divmod(local, tiles_per_head)
                 head = kv_head * group + head_tile * heads_per_tile
                 split = cta % args["S"]
@@ -83,9 +85,7 @@ def audit(parameters):
                     request * parameters["HQ"] + head,
                     0,
                 )
-                for iteration in range(
-                    (end - start + kv_tile - 1) // kv_tile
-                ):
+                for iteration in range((end - start + kv_tile - 1) // kv_tile):
                     point = scope.at({"k": iteration}).materialize_constants()
                     for step in (k, v):
                         assert tuple(

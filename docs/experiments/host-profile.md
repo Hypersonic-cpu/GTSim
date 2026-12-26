@@ -268,16 +268,21 @@ CTA template replay is enabled by default. Regular grids with one
 outer iteration per CTA can reuse a template when the loop bounds,
 operation parameters, shapes and dependency rules match. Replay binds
 CTA-specific coordinates, checks shifted memory bounds and rebases the
-relative node and warp identifiers. Different shapes and unsupported
-control or address expressions use the regular expander.
+relative node and warp identifiers.
 
-Set `GTSIM_CTA_WORKERS=2` to enable two Python expansion processes for
-large eligible kernels. The parent consumes CTA results in order and
-keeps at most one pending CTA task per worker. A CTA with more than
-16,384 instructions uses streamed serial expansion. Replay uses at most
-one template per kernel with the same instruction cap. With both
-options enabled, the producer chooses template replay when available
-and uses workers for eligible kernels that need regular expansion.
+For persistent CTAs the producer captures consecutive waves together.
+It replays a group only when the active outer coordinates and control
+parameters match. Each wave binds its own tile offsets and extents. Node
+IDs remain relative to the start of the CTA to preserve cross-wave edges.
+The cache holds up to two groups of at most 64 waves and 65,536 instructions
+each, with a 16,384 instruction limit per wave. A single-wave grid uses one
+template. Unsupported expressions and oversized groups retain the regular
+expansion path.
+
+Set `GTSIM_CTA_WORKERS=2` to allow two Python expansion processes.
+The parent consumes results in CTA order and keeps at most one pending
+task per worker. Workers expand each CTA with its own event index.
+Template replay takes priority when both options are enabled.
 
 Use `GTSIM_CTA_REUSE=0 GTSIM_CTA_WORKERS=1` for the reference path,
 `GTSIM_CTA_REUSE=1 GTSIM_CTA_WORKERS=1` for replay,
@@ -312,3 +317,27 @@ modes for each placement. Two workers used about 44–46 MiB peak RSS per
 largest worker, with about 60–63 MiB for the parent. The replay parent
 stayed below 55 MiB. The C++ runner stayed near 2.84 GiB for all-HBM
 and 3.00 GiB for 4F1M.
+
+## Full layer decode with persistent CTAs
+
+These single runs compare aa72174 with multi-wave replay and compact
+graph storage on the same H100 FullHBM profile. Each run used one synthetic
+GLM-5 decode step at layer 6, 8,192 context tokens, selection seed 42,
+routing seed 43, and the same tuned GEMM schedules. Both versions used
+host profiling, kernel boundary memory snapshots and Python CPU sampling.
+The worker limit was four, with eight GTSim core threads. Replay covered
+the expensive kernels and the optimized runs used zero worker CPU seconds.
+
+| Batch | Wall time (s) | Frontend wait (s) | Simulation (s) | Runner peak RSS (GiB) | GPU cycles |
+|---|---:|---:|---:|---:|---:|
+| 1 baseline | 169.23 | 110.45 | 39.32 | 1.73 | 829,252 |
+| 1 optimized | 70.47 | 21.75 | 38.56 | 0.75 | 829,252 |
+| 8 baseline | 919.30 | 671.63 | 184.77 | 8.34 | 3,433,974 |
+| 8 optimized | 330.31 | 117.29 | 182.79 | 4.37 | 3,433,974 |
+
+Both timing payloads and prefetch statistics matched their respective
+baselines. The batch 8 Python parent grew from 71 to 142 MiB peak RSS.
+The C++ runner stores contiguous instruction IDs in blocks, shares the
+graph index across SMs, packs outgoing edges in dependency order and
+allocates warp ready queues on demand. At the largest kernel, the
+allocator reported 4,432 MiB in use after simulation, down from 8,507 MiB.

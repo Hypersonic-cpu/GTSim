@@ -27,7 +27,8 @@ void KernelExecutionSession::verify_retired(const Simulator& simulator) {
                 "kernel retirement has pending device operations");
         for (const auto* sp : sm->sps) {
             if (!sp->pending_memory_ops.empty() || !sp->barrier_queue.empty() ||
-                !sp->pending_local_requests.empty() || !sp->pending_l2_requests.empty() ||
+                !sp->pending_local_requests.empty() ||
+                !sp->pending_l2_requests.empty() ||
                 !sp->deferred_tmem_pair_completions.empty())
                 throw std::logic_error(
                     "kernel retirement has pending launch-local operations");
@@ -44,7 +45,8 @@ void KernelExecutionSession::attach(Simulator& simulator, DAG& dag) {
     auto* gpu = simulator.simulated_gpu;
     const auto& config = simulator.config;
     if (gpu->noc && !dag.unassigned_ctas.empty())
-        throw std::invalid_argument("runtime CTA dispatch requires an SM-local graph");
+        throw std::invalid_argument(
+            "runtime CTA dispatch requires an SM-local graph");
 
     simulator.dag = &dag;
     simulator.completed_node_count = 0;
@@ -77,9 +79,7 @@ void KernelExecutionSession::attach(Simulator& simulator, DAG& dag) {
     for (auto* sm : gpu->sms) {
         sm->all_tb_ids.clear();
         sm->resident_tb_ids.clear();
-        sm->tb_to_nodes.clear();
         sm->tb_remaining_count.clear();
-        sm->node_id_to_tb_id.clear();
         sm->tb_dispatch_ready.clear();
         sm->waiting_tb_queue = {};
         sm->cta_resources = dag.cta_resources;
@@ -111,6 +111,7 @@ void KernelExecutionSession::attach(Simulator& simulator, DAG& dag) {
         sm->shared_capacity = config.shared_memory_per_sm_bytes;
         sm->register_capacity = config.register_file_per_sm_bytes;
         sm->warp_capacity = config.max_warps_per_sm;
+        sm->active_graph = &dag;
         sm->initialize_tb_scheduler(nodes_by_sm[sm->sm_id]);
     }
     gpu->set_node_to_sp_map(&simulator.node_id_to_sp);
@@ -132,11 +133,10 @@ void KernelExecutionSession::detach(Simulator& simulator) {
     for (auto* sm : gpu->sms) {
         sm->all_tb_ids.clear();
         sm->resident_tb_ids.clear();
-        sm->tb_to_nodes.clear();
         sm->tb_remaining_count.clear();
-        sm->node_id_to_tb_id.clear();
         sm->tb_dispatch_ready.clear();
         sm->waiting_tb_queue = {};
+        sm->active_graph = nullptr;
         sm->cta_resources.clear();
         sm->shared_used = sm->registers_used = sm->warps_used = 0;
         sm->tmem->reset();

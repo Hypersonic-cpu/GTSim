@@ -126,15 +126,18 @@ public:
 
     struct HBFPageCounters {
         std::uint64_t requests{}, fill_bytes{}, prefetches{}, promotions{},
-            prefetch_attempts{}, prefetch_blocked{}, prefetch_hits{}, duplicate_prefetches{},
-            active_page_cycles{}, device_wait_cycles{}, peak_in_flight{};
+            prefetch_attempts{}, prefetch_blocked{}, prefetch_hits{},
+            duplicate_prefetches{}, active_page_cycles{}, device_wait_cycles{},
+            peak_in_flight{};
     };
 
     bool prefetch_hbf_page(std::uint64_t address, int current_cycle);
 
-    void set_hbf_page_consumer_observer(std::function<void(int, int)> observer) {
+    void
+    set_hbf_page_consumer_observer(std::function<void(int, int)> observer) {
         hbf_page_consumer_observer_ = std::move(observer);
-        l2_->observe_hbf_page_consumers(static_cast<bool>(hbf_page_consumer_observer_));
+        l2_->observe_hbf_page_consumers(
+            static_cast<bool>(hbf_page_consumer_observer_));
     }
 
     void set_hbf_prefetch_pump(std::function<void(int)> pump) {
@@ -152,8 +155,9 @@ public:
         std::vector<int> completed = l2_->step(current_cycle);
         collect_l2_requests(current_cycle);
         if (hbf_page_consumer_observer_)
-            l2_->report_hbf_page_consumers(
-                [&](int node) { hbf_page_consumer_observer_(node, current_cycle); });
+            l2_->report_hbf_page_consumers([&](int node) {
+                hbf_page_consumer_observer_(node, current_cycle);
+            });
         if (hbf_prefetch_pump_) hbf_prefetch_pump_(current_cycle);
         launch_pending_requests(current_cycle);
         advance_forward_links(current_cycle);
@@ -171,7 +175,8 @@ public:
         if (hbf_) {
             const auto responses = [&] {
                 HostProfile::Scope host(HostProfile::Component::HBF);
-                hbf_->set_foreground_blocked(!pending_hbf_device_.empty() || !active_hbf_channels_.empty());
+                hbf_->set_foreground_blocked(!pending_hbf_device_.empty() ||
+                                             !active_hbf_channels_.empty());
                 return hbf_->step(current_cycle);
             }();
             for (const auto& response : responses) {
@@ -397,7 +402,8 @@ public:
 private:
     static constexpr int hbf_page_bytes = 4096;
     static constexpr std::size_t hbf_prefetch_capacity = 8192;
-    static constexpr std::uint64_t hbf_page_request_id_base = std::uint64_t{1} << 62;
+    static constexpr std::uint64_t hbf_page_request_id_base = std::uint64_t{1}
+                                                              << 62;
 
     struct HBFPageTransfer {
         bool speculative{};
@@ -713,7 +719,8 @@ private:
                 pending_hbf_device_.pop_front();
             }
         }
-        if (!active_hbf_channels_.empty()) admit_hbf_channel_requests(current_cycle);
+        if (!active_hbf_channels_.empty())
+            admit_hbf_channel_requests(current_cycle);
     }
 
     void route_response(const MemResponse& response, int /*current_cycle*/) {

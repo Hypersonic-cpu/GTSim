@@ -54,8 +54,8 @@ template <> struct meta<GTSim::HBMBackend> {
 template <> struct meta<GTSim::HBFBackend> {
     using enum GTSim::HBFBackend;
     static constexpr auto value =
-        enumerate("naive", Naive, "hbfine", HBFine,
-                  "flashlab", FlashLab, "streaming", Streaming);
+        enumerate("naive", Naive, "hbfine", HBFine, "flashlab", FlashLab,
+                  "streaming", Streaming);
 };
 template <> struct meta<GTSim::HBFGeometryProfile> {
     using enum GTSim::HBFGeometryProfile;

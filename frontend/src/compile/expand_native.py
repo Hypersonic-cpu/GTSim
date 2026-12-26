@@ -274,7 +274,9 @@ class NativeExpander:
                 resources = self.region.resources
                 cta_record = A.CTA(
                     identity,
-                    resolver.value(self.region.sm.expression) if self.region.sm else None,
+                    resolver.value(self.region.sm.expression)
+                    if self.region.sm
+                    else None,
                     resources.warps,
                     resources.shared_bytes,
                     resources.register_bytes,

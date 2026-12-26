@@ -136,7 +136,8 @@ private:
     std::function<void(int, int)>* completion_observer{};
     // Helper: Try to enqueue memory operation based on node's OpType
     bool try_enqueue_local_memory(DAGNode* node, int bytes, int current_cycle,
-                                  int bank_conflict, Memory* sram, Memory* tmem);
+                                  int bank_conflict, Memory* sram,
+                                  Memory* tmem);
     bool try_submit_l2_request(const DAGNode& node, const CacheLineKey& line,
                                int current_cycle, L2Cache* l2);
 

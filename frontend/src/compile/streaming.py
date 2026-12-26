@@ -540,7 +540,8 @@ class ExecutionIRProducer:
         tensor_ids_by_name = {tensor.name: tensor.id for tensor in tensors}
         sizes = {
             tensor.name: (
-                tensor.tile_major.storage_elements(tensor.shape) if tensor.tile_major
+                tensor.tile_major.storage_elements(tensor.shape)
+                if tensor.tile_major
                 else tensor.shape[0] * tensor.shape[1]
             )
             * (2 if tensor.dtype in (A.DataType.BF16, A.DataType.FP16) else 4)

@@ -309,7 +309,8 @@ private:
             config.tmem_write_latency_cycles,
             config.tmem_write_bandwidth_bytes_per_cycle,
             config.tmem_queue_depth, config.startup_delay_cycles,
-            config.block_schedule_latency_cycles, tensors, config.l2_mshr_entries);
+            config.block_schedule_latency_cycles, tensors,
+            config.l2_mshr_entries);
 
         if (config.noc_enabled) {
             const int cluster_size = config.noc_sms_per_cluster;

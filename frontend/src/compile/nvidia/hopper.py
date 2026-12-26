@@ -27,7 +27,11 @@ def region(source, row, column, shape):
 
 
 def copy_chunks(columns, width):
-    extent = f"%{columns}" if isinstance(columns, str) and columns.isidentifier() else columns
+    extent = (
+        f"%{columns}"
+        if isinstance(columns, str) and columns.isidentifier()
+        else columns
+    )
     if isinstance(columns, int) and columns % width == 0:
         last_width = width
     else:
@@ -145,7 +149,9 @@ def _select(op, flow, operand_positions):
                 index(p.producer_warp),
                 loops,
                 region(
-                    op.region, r, f"({c}) + %chunk*{mn}",
+                    op.region,
+                    r,
+                    f"({c}) + %chunk*{mn}",
                     (op.region.shape[0], width),
                 ),
                 op.cast,
@@ -257,7 +263,12 @@ def lower_region(flow):
                 replace(
                     step, leading_dim=dimension(tensors[step.region.tensor].shape[1])
                 )
-                if step.opcode in (A.NativeOpcode.ASYNC_LOAD, A.NativeOpcode.TMA_LOAD, A.NativeOpcode.TMA_STORE)
+                if step.opcode
+                in (
+                    A.NativeOpcode.ASYNC_LOAD,
+                    A.NativeOpcode.TMA_LOAD,
+                    A.NativeOpcode.TMA_STORE,
+                )
                 and step.leading_dim is None
                 else step
                 for step in pattern.steps
@@ -288,8 +299,11 @@ def lower_region(flow):
         flow.dependency_rules,
         flow.static_ifs,
         cta_variable,
-        None if flow.mapping.placement == A.Placement.WORK_QUEUE else index(
-            "%" + cta_variable
+        None
+        if flow.mapping.placement == A.Placement.WORK_QUEUE
+        else index(
+            "%"
+            + cta_variable
             + (
                 " mod %NUM_SMS"
                 if flow.mapping.placement == A.Placement.ROUND_ROBIN

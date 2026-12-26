@@ -91,7 +91,11 @@ def trace_window(options, inputs, layer_specs=None, *, gemm_schedules=None):
         resolved_layers = decoder_layers(layer_specs, model)
         layers = list(resolved_layers)
     routed = [layer for layer, spec in resolved_layers.items() if spec.ffn == MOE_FFN]
-    routes = read_routes(files["expert_routing"], model, routed, row, queries)[0] if routed else {}
+    routes = (
+        read_routes(files["expert_routing"], model, routed, row, queries)[0]
+        if routed
+        else {}
+    )
     program, output = assemble(
         model,
         trace,
@@ -147,7 +151,12 @@ def trace_window(options, inputs, layer_specs=None, *, gemm_schedules=None):
 
 
 def decoder(
-    options, inputs, execution, layer_specs=None, index_key_alignment=1, *,
+    options,
+    inputs,
+    execution,
+    layer_specs=None,
+    index_key_alignment=1,
+    *,
     gemm_schedules=None,
 ):
     from workload.glm5 import assemble_decode, checkpoint_layers
@@ -223,13 +232,25 @@ def decoder(
     if layer_plan is None:
         layer_plan = checkpoint_layers(model, layers)
     sms = options["sms"]
-    if ("initial_context_length" in execution) == ("initial_context_lengths" in execution):
-        raise ValueError("set one of initial_context_length and initial_context_lengths")
+    if ("initial_context_length" in execution) == (
+        "initial_context_lengths" in execution
+    ):
+        raise ValueError(
+            "set one of initial_context_length and initial_context_lengths"
+        )
     lengths = execution.get("initial_context_lengths")
-    if lengths is not None and (not isinstance(lengths, list) or len(lengths) != requests
-                                or not lengths or any(type(n) is not int or n < 1 for n in lengths)):
-        raise ValueError("initial_context_lengths requires one positive integer per request")
-    history = max(lengths) if lengths is not None else execution["initial_context_length"]
+    if lengths is not None and (
+        not isinstance(lengths, list)
+        or len(lengths) != requests
+        or not lengths
+        or any(type(n) is not int or n < 1 for n in lengths)
+    ):
+        raise ValueError(
+            "initial_context_lengths requires one positive integer per request"
+        )
+    history = (
+        max(lengths) if lengths is not None else execution["initial_context_length"]
+    )
     scans, refinement = selector["scans"], selector["refinement"]
     if (
         any(
@@ -395,8 +416,10 @@ def main():
         gemm_schedules = None
         if "gemm_tuning" in config:
             if software.get("builder") not in {
-                "glm5.trace_window", "glm5.synthetic_decode",
-                "decoder.pre_norm_residual", "decoder.checkpoint",
+                "glm5.trace_window",
+                "glm5.synthetic_decode",
+                "decoder.pre_norm_residual",
+                "decoder.checkpoint",
             }:
                 raise ValueError("gemm_tuning requires a GLM decoder builder")
             if "HBF" in placements.values() and not args.allow_gemm_tuning_transfer:
@@ -420,7 +443,9 @@ def main():
                         "a trace window defines its execution through parameters"
                     )
                 generated, parameters, roles, workload = trace_window(
-                    parameters, config.get("inputs", {}), software.get("layers"),
+                    parameters,
+                    config.get("inputs", {}),
+                    software.get("layers"),
                     gemm_schedules=gemm_schedules,
                 )
             elif software["builder"] in {

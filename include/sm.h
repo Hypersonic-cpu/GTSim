@@ -46,12 +46,9 @@ public:
     std::deque<int>
         tb_dispatch_ready;    // Ready cycles for dispatching waiting TBs
     std::set<int> all_tb_ids; // All unique TB IDs in workload
-    std::unordered_map<int, std::vector<DAGNode*>>
-        tb_to_nodes; // Map TB ID to its nodes
+    DAG* active_graph{};
     std::unordered_map<int, int>
         tb_remaining_count; // Remaining nodes per TB (for fast completion check)
-    std::vector<int>
-        node_id_to_tb_id; // Direct mapping: node ID → TB ID (O(1) lookup)
 private:
     void dispatch_cta(int tb_id);
 

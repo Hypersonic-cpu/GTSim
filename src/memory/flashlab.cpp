@@ -78,7 +78,8 @@ public:
           capacity_(c.queue_capacity),
           online_config_(c.flashlab_online_read),
           address_group_planes_(c.controller.planes_per_address_group),
-          channel_interleaved_(c.address_mapping_policy == "channel_interleaved"),
+          channel_interleaved_(c.address_mapping_policy ==
+                               "channel_interleaved"),
           statistics_interval_ps_(c.controller.statistics_interval_ps) {
         f::SimulationSessionConfig cfg;
         cfg.enable_hbm = false;
@@ -112,8 +113,10 @@ public:
         if (online_config_.internal_payload_GBps_per_stack > 0) {
             const double raw_per_stack =
                 online_config_.internal_payload_GBps_per_stack *
-                (1.0 + static_cast<double>(d.oob_bytes_per_page) / d.page_size_bytes);
-            const double raw_per_die = raw_per_stack / (d.channels_per_stack * d.dies_per_channel);
+                (1.0 +
+                 static_cast<double>(d.oob_bytes_per_page) / d.page_size_bytes);
+            const double raw_per_die =
+                raw_per_stack / (d.channels_per_stack * d.dies_per_channel);
             d.tsv_bandwidth_GBps = raw_per_stack;
             d.channel_bandwidth_GBps = raw_per_die;
             d.ecc_decode_raw_bandwidth_GBps_per_die = raw_per_die;
@@ -137,10 +140,11 @@ private:
         const auto position = page % row / stacks;
         const auto group = position / (dies * channels);
         const auto within = position % (dies * channels);
-        const auto remapped = inverse
-            ? (within % dies) * channels + within / dies
-            : (within % channels) * dies + within / channels;
-        return page - page % row + (group * dies * channels + remapped) * stacks + page % stacks;
+        const auto remapped =
+            inverse ? (within % dies) * channels + within / dies
+                    : (within % channels) * dies + within / channels;
+        return page - page % row +
+               (group * dies * channels + remapped) * stacks + page % stacks;
     }
 
     std::uint64_t map_index_page(std::uint64_t page,
@@ -233,8 +237,10 @@ private:
             suggest_previous_step();
             online_->observe_senses([this](std::uint64_t local_address) {
                 if (channel_interleaved_) {
-                    const auto bytes = native_config_.hbf.device.page_size_bytes;
-                    local_address = channel_page(local_address / bytes, true) * bytes;
+                    const auto bytes =
+                        native_config_.hbf.device.page_size_bytes;
+                    local_address =
+                        channel_page(local_address / bytes, true) * bytes;
                 }
                 const auto* region = static_region(base_ + local_address);
                 ++role_senses_[region ? region->role : Unclassified];
@@ -260,14 +266,18 @@ public:
             const bool cacheable = region && region->cacheable;
             std::function<std::uint64_t(std::uint64_t)> map_page;
             if (channel_interleaved_) {
-                map_page = [this](std::uint64_t page) { return channel_page(page); };
-            } else if (region && region->role == IndexKey && address_group_planes_) {
+                map_page = [this](std::uint64_t page) {
+                    return channel_page(page);
+                };
+            } else if (region && region->role == IndexKey &&
+                       address_group_planes_) {
                 map_page = [this, region](std::uint64_t page) {
                     return map_index_page(page, *region);
                 };
             }
             if (!online_->submit(r.request_id, r.global_addr - base_,
-                                 r.size_bytes, cacheable, at, map_page, r.speculative)) {
+                                 r.size_bytes, cacheable, at, map_page,
+                                 r.speculative)) {
                 ++stats_.admission_retries;
                 return false;
             }
@@ -292,7 +302,8 @@ public:
     }
 
     std::uint64_t mapped_read_page(std::uint64_t address) const {
-        const auto page = (address - base_) / native_config_.hbf.device.page_size_bytes;
+        const auto page =
+            (address - base_) / native_config_.hbf.device.page_size_bytes;
         if (channel_interleaved_) return channel_page(page);
         const auto* region = static_region(address);
         if (region && region->role == IndexKey && address_group_planes_)

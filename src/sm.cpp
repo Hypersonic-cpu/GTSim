@@ -22,24 +22,10 @@ void SM::reserve_cta(int tb, int sign) {
 }
 
 void SM::initialize_tb_scheduler(const std::vector<DAGNode*>& all_nodes) {
-    // Build mapping from TB ID to nodes
-    int max_node_id = 0;
+    tb_remaining_count.clear();
     for (auto* node : all_nodes) {
-        int tb_id = node->thread_block_id;
-        all_tb_ids.insert(tb_id);
-        tb_to_nodes[tb_id].push_back(node);
-        max_node_id = std::max(max_node_id, node->id);
-    }
-
-    // Initialize remaining node counters for fast completion checks
-    for (int tb_id : all_tb_ids) {
-        tb_remaining_count[tb_id] = static_cast<int>(tb_to_nodes[tb_id].size());
-    }
-
-    // Build direct node ID → TB ID mapping for O(1) lookup in hot path
-    node_id_to_tb_id.resize(max_node_id + 1, -1); // -1 indicates unmapped
-    for (auto* node : all_nodes) {
-        node_id_to_tb_id[node->id] = node->thread_block_id;
+        all_tb_ids.insert(node->thread_block_id);
+        ++tb_remaining_count[node->thread_block_id];
     }
 
     // Dispatch first R TBs as resident
@@ -96,7 +82,8 @@ void SM::dispatch_cta(int tb_id) {
 
 bool SM::can_claim_cta(int current_cycle) const {
     return resident_tb_ids.empty() && waiting_tb_queue.empty() &&
-           (tb_dispatch_ready.empty() || current_cycle >= tb_dispatch_ready.front());
+           (tb_dispatch_ready.empty() ||
+            current_cycle >= tb_dispatch_ready.front());
 }
 
 void SM::dispatch_unassigned_cta(const std::vector<DAGNode*>& nodes,
@@ -108,14 +95,11 @@ void SM::dispatch_unassigned_cta(const std::vector<DAGNode*>& nodes,
     all_tb_ids.insert(tb_id);
     tb_dispatch_ready.clear();
     tb_remaining_count[tb_id] = static_cast<int>(nodes.size());
-    node_id_to_tb_id.resize(
-        std::max(node_id_to_tb_id.size(), static_cast<std::size_t>((*std::ranges::max_element(nodes, {}, &DAGNode::id))->id) + 1), -1);
     for (auto* node : nodes) {
         node->sm_id = sm_id;
         auto* sp = sps[node->warp_id % sps.size()];
         (*node_id_to_sp)[node->id] = sp;
         node_id_to_sm[node->id] = sm_id;
-        node_id_to_tb_id[node->id] = tb_id;
         sp->sp_scheduler->register_node(node);
     }
     dispatch_cta(tb_id);
@@ -126,10 +110,9 @@ void SM::submit_l2_requests(int current_cycle, L2Cache* l2) {
 }
 
 void SM::on_node_complete(int node_id) {
-    if (node_id < 0 || node_id >= static_cast<int>(node_id_to_tb_id.size())) {
-        return;
-    }
-    int tb_id = node_id_to_tb_id[node_id];
+    auto* node = active_graph ? active_graph->get_node_by_id(node_id) : nullptr;
+    if (!node) return;
+    const int tb_id = node->thread_block_id;
     if (tb_id == -1) {
         return;
     }
@@ -148,7 +131,8 @@ void SM::set_noc(NoC* noc_ptr) {
 
 void SM::step(int current_cycle, L2Cache* l2,
               std::vector<int>* unhandled_sram_completions,
-              std::optional<std::vector<int>> tma_issued, bool defer_l2_admission) {
+              std::optional<std::vector<int>> tma_issued,
+              bool defer_l2_admission) {
     // Step 1: Step SRAM and handle completions
     auto completed = sram->step(current_cycle);
     for (int node_id : completed) {

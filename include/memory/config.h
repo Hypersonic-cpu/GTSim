@@ -132,7 +132,8 @@ inline const char* memory_topology_name(MemoryTopology topology) {
 inline void validate_memory_system_config(const MemorySystemConfig& config,
                                           double core_frequency_mhz = 0) {
     config.address_layout.validate();
-    if ((config.hbf.stride_prefetch || config.hbf.oracle_prefetch) && !config.hbf.page_reads)
+    if ((config.hbf.stride_prefetch || config.hbf.oracle_prefetch) &&
+        !config.hbf.page_reads)
         throw std::invalid_argument("HBF page prefetch requires page reads");
     if ((config.hbf.stride_prefetch && config.hbf.oracle_prefetch) ||
         (config.hbf.retain_prefetched_pages && !config.hbf.oracle_prefetch) ||
@@ -230,9 +231,11 @@ inline void validate_memory_system_config(const MemorySystemConfig& config,
             "HBF address stripe override requires HBFine or online FlashLab");
     }
     if (config.hbf.backend == HBFBackend::Streaming &&
-        (!config.hbf.page_reads || !std::isfinite(config.hbf.streaming_internal_GBps_per_stack) ||
+        (!config.hbf.page_reads ||
+         !std::isfinite(config.hbf.streaming_internal_GBps_per_stack) ||
          config.hbf.streaming_internal_GBps_per_stack <= 0))
-        throw std::invalid_argument("streaming HBF requires page reads and an internal bandwidth");
+        throw std::invalid_argument(
+            "streaming HBF requires page reads and an internal bandwidth");
     if (config.hbf.backend != HBFBackend::Naive) {
         const auto& c = config.hbf.controller;
         if (!hbf_active)
@@ -287,11 +290,14 @@ inline void validate_memory_system_config(const MemorySystemConfig& config,
         !valid_capacity(config.hbf.queue_capacity)) {
         throw std::invalid_argument("invalid HBF memory configuration");
     }
-    const bool channel_interleave = config.hbf.address_mapping_policy == "channel_interleaved";
+    const bool channel_interleave =
+        config.hbf.address_mapping_policy == "channel_interleaved";
     if (config.hbf.address_mapping_policy != "megapage_round_robin" &&
-        (!channel_interleave || !online.enabled || !online.channel_by_physical_plane ||
-         online.layer_lookahead_prefetch || config.hbf.controller.planes_per_address_group ||
-         config.hbf.controller.planes_per_die % config.hbf.controller.host_channels_per_stack)) {
+        (!channel_interleave || !online.enabled ||
+         !online.channel_by_physical_plane || online.layer_lookahead_prefetch ||
+         config.hbf.controller.planes_per_address_group ||
+         config.hbf.controller.planes_per_die %
+             config.hbf.controller.host_channels_per_stack)) {
         throw std::invalid_argument("invalid HBF address mapping policy");
     }
     if (config.hbf.prefetch_engine.queue_capacity <= 0 ||

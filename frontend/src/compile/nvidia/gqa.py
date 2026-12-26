@@ -13,27 +13,42 @@ def attention_signature(kernel, input_count, output_count):
     if input_count not in (3, 4, 5) or output_count not in (1, 2, 3):
         raise ValueError("invalid FA3 decode tensor signature")
     inputs = (*kernel.inputs, "Pages", "Schedule")[:input_count]
-    outputs = {1: ("Direct",), 2: ("Partial", "LSE"),
-               3: ("Partial", "LSE", "Direct")}.get(output_count, kernel.outputs)
+    outputs = {
+        1: ("Direct",),
+        2: ("Partial", "LSE"),
+        3: ("Partial", "LSE", "Direct"),
+    }.get(output_count, kernel.outputs)
     ports = {"Pages", "Schedule", "Direct", "Partial", "LSE"}
     unused = ports - set(inputs) - set(outputs)
     excluded = {
-        op.id for op in kernel.ops
+        op.id
+        for op in kernel.ops
         if op.region is not None and op.region.tensor in unused
     }
     if input_count == 3:
         excluded.update(("pages", "cached", "staged", "empty_lse", "store_empty_lse"))
     ops = tuple(
-        replace(op, dependencies=tuple(d for d in op.dependencies if d.source not in excluded))
-        for op in kernel.ops if op.id not in excluded
+        replace(
+            op,
+            dependencies=tuple(d for d in op.dependencies if d.source not in excluded),
+        )
+        for op in kernel.ops
+        if op.id not in excluded
     )
     rules = tuple(
-        replace(rule, sources=tuple(source for source in rule.sources if source not in excluded))
+        replace(
+            rule,
+            sources=tuple(source for source in rule.sources if source not in excluded),
+        )
         for rule in kernel.dependency_rules
         if any(source not in excluded for source in rule.sources)
     )
     return replace(
-        kernel, inputs=inputs, outputs=outputs, ops=ops, dependency_rules=rules,
+        kernel,
+        inputs=inputs,
+        outputs=outputs,
+        ops=ops,
+        dependency_rules=rules,
         tensors=tuple(t for t in kernel.tensors if t.id not in unused),
     )
 
@@ -73,20 +88,33 @@ def specialize_attention(
             raise ValueError("FA3 requires one split count per query")
         if active and any(count < 1 or count > s for count in actual_splits):
             raise ValueError("FA3 split counts must be in [1, S]")
-        if active and not sparse and (
-            min(b, hq, hkv, d, r, tile, stages) <= 0
-            or hq % hkv
-            or r > hq // hkv
-            or len(contexts) != b
-            or any(c < 0 for c in contexts)
-            or not (1 if allow_unsplit or len(outputs) == 1 else 2) <= s <= min(contexts) + 1
+        if (
+            active
+            and not sparse
+            and (
+                min(b, hq, hkv, d, r, tile, stages) <= 0
+                or hq % hkv
+                or r > hq // hkv
+                or len(contexts) != b
+                or any(c < 0 for c in contexts)
+                or not (1 if allow_unsplit or len(outputs) == 1 else 2)
+                <= s
+                <= min(contexts) + 1
+            )
         ):
             raise ValueError(
                 "invalid GQA geometry or split count (packed Split-KV requires nonempty splits and S >= 2)"
             )
-        if active and sparse and (
-            min(b, hq, hkv, d, r, s, tile, stages) <= 0 or hq % hkv
-            or r > hq // hkv or len(contexts) != b or any(c < 0 for c in contexts)
+        if (
+            active
+            and sparse
+            and (
+                min(b, hq, hkv, d, r, s, tile, stages) <= 0
+                or hq % hkv
+                or r > hq // hkv
+                or len(contexts) != b
+                or any(c < 0 for c in contexts)
+            )
         ):
             raise ValueError("invalid sparse FA3 geometry")
         if active and (d % 8 or (d > 256 and not sparse) or tile > 256):
@@ -123,7 +151,6 @@ def specialize_attention(
             SPLITS=actual_splits,
             QUERY_ORDER=arguments.get("QUERY_ORDER", tuple(range(b))),
             ROPE=rope,
-
             WORDS=arguments.get("WORDS", 1),
             HISTORY_ROWS=arguments.get("HISTORY_ROWS", 1),
             STAGED_ROWS=arguments.get("STAGED_ROWS", 1),
@@ -139,9 +166,13 @@ def specialize_attention(
         dtype = tensors[outputs[0]].dtype
         if dtype not in (A.DataType.FP16, A.DataType.BF16, A.DataType.FP32):
             raise ValueError("unsupported packed attention output dtype")
-        target = dict(OUTPUT_DTYPE=dtype.value, COMBINE_BYTES=4 * s * (d + 1),
-                      SPLITS=actual_splits, VALID_SPLITS=arguments.get("VALID_SPLITS", actual_splits),
-                      UNIFORM=int("SPLITS" not in arguments))
+        target = dict(
+            OUTPUT_DTYPE=dtype.value,
+            COMBINE_BYTES=4 * s * (d + 1),
+            SPLITS=actual_splits,
+            VALID_SPLITS=arguments.get("VALID_SPLITS", actual_splits),
+            UNIFORM=int("SPLITS" not in arguments),
+        )
 
     declarations = replace(region.static, parameters=(), constraints=())
     resolver = Resolver(declarations, {**root.values, **arguments, **target})
@@ -188,7 +219,8 @@ def specialize_attention(
         mapping=replace(
             bound.mapping,
             target=target_name,
-            placement=A.Placement.WORK_QUEUE if packed and resolver.value("%CLAIM_WORK_TILES")
+            placement=A.Placement.WORK_QUEUE
+            if packed and resolver.value("%CLAIM_WORK_TILES")
             else bound.mapping.placement,
         ),
         static_ifs=bound.static_ifs
@@ -204,7 +236,9 @@ def specialize_attention(
             bound.static,
             bindings=bound.static.bindings
             + tuple(
-                A.StaticBinding(name, repr(value)) for name, value in target.items() if name not in arguments
+                A.StaticBinding(name, repr(value))
+                for name, value in target.items()
+                if name not in arguments
             ),
         ),
     )

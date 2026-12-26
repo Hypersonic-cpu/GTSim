@@ -61,7 +61,9 @@ def compile_program(program_path, parameters, kernel_paths):
         (kernel,) = flow.regions
         from .nvidia.gqa import attention_signature, specialize_attention
 
-        kernel = attention_signature(kernel, len(invocation.inputs), len(invocation.outputs))
+        kernel = attention_signature(
+            kernel, len(invocation.inputs), len(invocation.outputs)
+        )
         if (len(kernel.inputs), len(kernel.outputs)) != (
             len(invocation.inputs),
             len(invocation.outputs),
@@ -84,7 +86,8 @@ def compile_program(program_path, parameters, kernel_paths):
                 static=replace(
                     flow.static,
                     bindings=tuple(
-                        binding for binding in flow.static.bindings
+                        binding
+                        for binding in flow.static.bindings
                         if binding.id not in {arg.id for arg in arguments}
                     ),
                     arguments=arguments,

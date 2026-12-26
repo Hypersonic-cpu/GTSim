@@ -85,6 +85,35 @@ static void check_l2_completions(int latency) {
     }
 }
 
+static void check_graph_storage() {
+    DAG dag;
+    for (int i = 0; i < 2050; ++i) {
+        std::vector<int> deps;
+        if (i > 0) deps.push_back(0);
+        dag.append_instruction(i, "node" + std::to_string(i), "SIMD", "add",
+                               0, deps, 0, Tile());
+    }
+    dag.add_issue_dependency(1, 1024);
+    dag.add_issue_dependency(1, 2049);
+    for (int pass = 0; pass < 2; ++pass) {
+        dag.build_dependency_graph();
+        auto* root = dag.get_node_by_name("node0");
+        require(root == dag.nodes.front(), "streamed name lookup");
+        require(std::ranges::equal(root->children, std::span(dag.nodes).subspan(1)),
+                "completion edge order across blocks");
+        const auto issue = dag.nodes[1]->issue_children;
+        require(issue.size() == 2 && issue[0] == dag.nodes[1024] &&
+                issue[1] == dag.nodes[2049], "issue edge order across blocks");
+        require(dag.nodes.back()->remaining_deps == 2, "dependency count");
+    }
+    dag.clear_nodes();
+    dag.add_node(new DAGNode(12, "first", "SIMD", "add", 0, {}, 0, Tile()));
+    dag.add_node(new DAGNode(7, "second", "SIMD", "add", 0, {12}, 0, Tile()));
+    dag.build_dependency_graph();
+    require(dag.get_node_by_id(12)->children.front() == dag.get_node_by_name("second"),
+            "sparse graph lookup after clear");
+}
+
 static void check_node_partitioning() {
     DAG dag;
     for (int i = 0; i < 8; ++i) {
@@ -119,6 +148,7 @@ int main() {
         check_memory_compaction();
         check_l2_completions(0);
         check_l2_completions(7);
+        check_graph_storage();
         check_node_partitioning();
         std::cout << "Completion queues and DAG partitioning preserve timing and order\n";
         return 0;

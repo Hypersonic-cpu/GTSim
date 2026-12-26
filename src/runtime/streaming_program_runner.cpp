@@ -166,7 +166,8 @@ void measure_kernel(
                 ++timing.async_load_operations;
                 timing.async_load_bytes += bytes;
             } else {
-                (load ? timing.tma_load_bytes : timing.tma_store_bytes) += bytes;
+                (load ? timing.tma_load_bytes : timing.tma_store_bytes) +=
+                    bytes;
             }
             for (const auto& [prefix, samples] : memory_prefixes) {
                 if (node->name.starts_with(prefix)) {
@@ -325,9 +326,10 @@ void StreamingProgramRunner::receive_program_manifest() {
                                           wire.preloaded, wire.read_only,
                                           wire.tile_major, wire.role});
             const auto& allocated = registry_.at(wire.id);
-            const auto logical_bytes = allocated.tile_major
-                ? allocated.shape[0] * allocated.shape[1] * bytes_per_element(allocated.dtype)
-                : allocated.byte_size();
+            const auto logical_bytes =
+                allocated.tile_major ? allocated.shape[0] * allocated.shape[1] *
+                                           bytes_per_element(allocated.dtype)
+                                     : allocated.byte_size();
             timing_.logical_allocated_bytes[memory_tier_name(
                 allocated.initial_memory_tier)] += logical_bytes;
             timing_.tensor_addresses[wire.tier].emplace(
@@ -690,20 +692,23 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
                 };
             }
             std::optional<StridePrefetchSession> stride_prefetch;
-            if ((config_.memory.hbf.stride_prefetch || config_.memory.hbf.oracle_prefetch) &&
+            if ((config_.memory.hbf.stride_prefetch ||
+                 config_.memory.hbf.oracle_prefetch) &&
                 !ideal_launch) {
                 if (lookahead || panel)
-                    throw std::invalid_argument("HBF stride prefetch requires exclusive policy");
-                stride_prefetch.emplace(*active_dag, registry_, *simulator_->simulated_gpu, config_);
+                    throw std::invalid_argument(
+                        "HBF stride prefetch requires exclusive policy");
+                stride_prefetch.emplace(*active_dag, registry_,
+                                        *simulator_->simulated_gpu, config_);
             }
             const bool terminal =
                 !ideal_launch && complete_at_last_node_ &&
                 stream_state_.completed_launches + 1 == launches_.size();
-            const bool finished = ideal_launch ||
+            const bool finished =
+                ideal_launch ||
                 simulator_->run_active_graph(max_cycles_, false, !terminal);
             stride_prefetch.reset();
-            if (!finished)
-                throw std::runtime_error("kernel execution timeout");
+            if (!finished) throw std::runtime_error("kernel execution timeout");
             simulator_->node_completion_observer = {};
             simulator_->tma_issue_observer = {};
             if (panel) launch_timing.prefetch_windows = panel->finish();
@@ -728,17 +733,32 @@ void StreamingProgramRunner::execute_launch(const LaunchDef& launch) {
             launch_timing.hbf_l2_prefetch_pages =
                 hbf_pages_after.prefetches - hbf_pages_before.prefetches;
             launch_timing.hbf_page_activity = {
-                {"prefetch_attempts", hbf_pages_after.prefetch_attempts - hbf_pages_before.prefetch_attempts},
-                {"prefetch_blocked_attempts", hbf_pages_after.prefetch_blocked - hbf_pages_before.prefetch_blocked},
-                {"prefetch_resident", hbf_pages_after.prefetch_hits - hbf_pages_before.prefetch_hits},
-                {"prefetch_duplicate", hbf_pages_after.duplicate_prefetches - hbf_pages_before.duplicate_prefetches},
-                {"prefetch_promoted", hbf_pages_after.promotions - hbf_pages_before.promotions},
-                {"unique_demanded_pages", hbf_cache_after.unique_demand - hbf_cache_before.unique_demand},
-                {"prefetch_useful", hbf_cache_after.useful_prefetch - hbf_cache_before.useful_prefetch},
-                {"prefetch_evicted_before_use", hbf_cache_after.evicted_prefetch - hbf_cache_before.evicted_prefetch},
-                {"in_flight_page_cycles", hbf_pages_after.active_page_cycles - hbf_pages_before.active_page_cycles},
+                {"prefetch_attempts", hbf_pages_after.prefetch_attempts -
+                                          hbf_pages_before.prefetch_attempts},
+                {"prefetch_blocked_attempts",
+                 hbf_pages_after.prefetch_blocked -
+                     hbf_pages_before.prefetch_blocked},
+                {"prefetch_resident", hbf_pages_after.prefetch_hits -
+                                          hbf_pages_before.prefetch_hits},
+                {"prefetch_duplicate",
+                 hbf_pages_after.duplicate_prefetches -
+                     hbf_pages_before.duplicate_prefetches},
+                {"prefetch_promoted",
+                 hbf_pages_after.promotions - hbf_pages_before.promotions},
+                {"unique_demanded_pages", hbf_cache_after.unique_demand -
+                                              hbf_cache_before.unique_demand},
+                {"prefetch_useful", hbf_cache_after.useful_prefetch -
+                                        hbf_cache_before.useful_prefetch},
+                {"prefetch_evicted_before_use",
+                 hbf_cache_after.evicted_prefetch -
+                     hbf_cache_before.evicted_prefetch},
+                {"in_flight_page_cycles",
+                 hbf_pages_after.active_page_cycles -
+                     hbf_pages_before.active_page_cycles},
                 {"peak_in_flight_pages", hbf_pages_after.peak_in_flight},
-                {"device_queue_wait_cycles", hbf_pages_after.device_wait_cycles - hbf_pages_before.device_wait_cycles},
+                {"device_queue_wait_cycles",
+                 hbf_pages_after.device_wait_cycles -
+                     hbf_pages_before.device_wait_cycles},
             };
             measure_kernel(*active_dag, simulator_->config.num_sms,
                            launch_timing, registry_, measured_operations_,

@@ -50,16 +50,20 @@ class StridePrefetchSession {
     std::size_t oracle_cursor_{};
     bool oracle_;
 
-    static void add_pages(Step& step, const TensorMetadata& tensor, const Tile& tile) {
+    static void add_pages(Step& step, const TensorMetadata& tensor,
+                          const Tile& tile) {
         const std::uint64_t element_bytes = bytes_per_element(tensor.dtype);
         const auto append = [&](std::uint64_t first, std::uint64_t last) {
-            first = (tensor.global_base_address + first * element_bytes) / page_bytes;
-            last = (tensor.global_base_address + last * element_bytes) / page_bytes;
+            first = (tensor.global_base_address + first * element_bytes) /
+                    page_bytes;
+            last = (tensor.global_base_address + last * element_bytes) /
+                   page_bytes;
             for (auto page = first; page <= last; ++page)
                 step.pages.push_back(page * page_bytes);
         };
         const std::uint64_t row = tile.off(0), col = tile.off(1);
-        const std::uint64_t row_end = row + tile.dim(0), col_end = col + tile.dim(1);
+        const std::uint64_t row_end = row + tile.dim(0),
+                            col_end = col + tile.dim(1);
         if (const auto& layout = tensor.tile_major) {
             for (auto k = row; k < row_end;) {
                 for (auto n = col; n < col_end;
@@ -82,7 +86,8 @@ class StridePrefetchSession {
         } else {
             for (auto k = row; k < row_end; ++k) {
                 for (auto n = col; n < col_end; ++n) {
-                    const auto index = k * tensor.strides[0] + n * tensor.strides[1];
+                    const auto index =
+                        k * tensor.strides[0] + n * tensor.strides[1];
                     append(index, index);
                 }
             }
@@ -92,7 +97,8 @@ class StridePrefetchSession {
 public:
     StridePrefetchSession(const DAG& graph, const TensorRegistry& tensors,
                           GPU& gpu, const SimulatorConfig& config)
-        : gpu_(gpu), controller_(*gpu.memory_system),
+        : gpu_(gpu),
+          controller_(*gpu.memory_system),
           prefetch_rate_(std::min(config.memory.hbf.read_bw_GBps,
                                   config.memory.gpu_to_hbm.bandwidth_GBps) *
                          1000 / config.core_frequency_mhz / page_bytes),
@@ -102,15 +108,18 @@ public:
           oracle_(config.memory.hbf.oracle_prefetch) {
         std::map<std::pair<int, int>, std::vector<const DAGNode*>> loads;
         for (const auto* node : graph.nodes) {
-            if (node->op_type != OpType::CP_DRAM2SRAM_TMA || node->pipeline_iteration < 0)
+            if (node->op_type != OpType::CP_DRAM2SRAM_TMA ||
+                node->pipeline_iteration < 0)
                 continue;
             const auto& tensor = tensors.at(node->matrix_id);
-            if (tensor.initial_memory_tier != MemoryTier::HBF || !tensor.read_only ||
-                !tensor.preloaded || tensor.global_base_address % page_bytes)
+            if (tensor.initial_memory_tier != MemoryTier::HBF ||
+                !tensor.read_only || !tensor.preloaded ||
+                tensor.global_base_address % page_bytes)
                 continue;
-            if (tensor.tile_major &&
-                tensor.tile_major->tile_k * tensor.tile_major->tile_n *
-                    bytes_per_element(tensor.dtype) != page_bytes)
+            if (tensor.tile_major && tensor.tile_major->tile_k *
+                                             tensor.tile_major->tile_n *
+                                             bytes_per_element(tensor.dtype) !=
+                                         page_bytes)
                 continue;
             loads[{node->thread_block_id, node->matrix_id}].push_back(node);
         }
@@ -119,21 +128,27 @@ public:
             const auto cta_begin = begin;
             const auto close = [&] {
                 if (begin == steps_.size()) return;
-                streams_.push_back(Stream{.end = steps_.size(), .candidate = std::nullopt});
+                streams_.push_back(
+                    Stream{.end = steps_.size(), .candidate = std::nullopt});
                 begin = steps_.size();
             };
             for (const auto* node : nodes) {
                 const auto iteration = node->pipeline_iteration;
                 const auto row = node->tile.off(0), height = node->tile.dim(0);
                 const bool new_step = begin == steps_.size() ||
-                    iteration != steps_.back().iteration || row != steps_.back().row;
+                                      iteration != steps_.back().iteration ||
+                                      row != steps_.back().row;
                 if (new_step) {
                     if (begin != steps_.size() &&
                         (iteration != steps_.back().iteration + 1 ||
                          row != steps_.back().row + steps_.back().rows))
                         close();
-                    steps_.push_back({iteration, row, height, steps_.size() - cta_begin,
-                                      {}, streams_.size()});
+                    steps_.push_back({iteration,
+                                      row,
+                                      height,
+                                      steps_.size() - cta_begin,
+                                      {},
+                                      streams_.size()});
                 }
                 positions_[node->id] = steps_.size() - 1;
                 add_pages(steps_.back(), tensors.at(stream.second), node->tile);
@@ -146,9 +161,10 @@ public:
             pages.erase(std::unique(pages.begin(), pages.end()), pages.end());
         }
         if (oracle_) {
-            std::stable_sort(steps_.begin(), steps_.end(), [](const auto& a, const auto& b) {
-                return a.ordinal < b.ordinal;
-            });
+            std::stable_sort(steps_.begin(), steps_.end(),
+                             [](const auto& a, const auto& b) {
+                                 return a.ordinal < b.ordinal;
+                             });
             std::unordered_set<std::uint64_t> seen;
             for (const auto& step : steps_)
                 for (const auto page : step.pages)
@@ -174,13 +190,14 @@ private:
     void queue_candidate(std::size_t id) {
         auto& stream = streams_[id];
         while (stream.next < stream.limit &&
-               steps_[stream.next].next_prefetch == steps_[stream.next].pages.size())
+               steps_[stream.next].next_prefetch ==
+                   steps_[stream.next].pages.size())
             ++stream.next;
         if (stream.next == stream.limit) return;
         const auto distance = stream.next - stream.observed;
-        stream.candidate = Candidate{
-            stream.observation_cycle + distance * stream.cycles_per_step,
-            next_sequence_++, id};
+        stream.candidate = Candidate{stream.observation_cycle +
+                                         distance * stream.cycles_per_step,
+                                     next_sequence_++, id};
         candidates_.insert(*stream.candidate);
     }
 
@@ -196,7 +213,8 @@ private:
 
         std::size_t active = 0;
         for (const auto* sm : gpu_.sms) active += sm->resident_tb_ids.size();
-        const auto wave = std::max<std::size_t>(1, active * demand.pages.size());
+        const auto wave =
+            std::max<std::size_t>(1, active * demand.pages.size());
         const auto remaining = stream.end - position - 1;
         const auto depth = static_cast<std::size_t>(
             std::min<double>(remaining, target_pages_ / wave));
@@ -211,13 +229,16 @@ private:
     void pump(int current_cycle) {
         if (oracle_) {
             while (oracle_cursor_ < oracle_pages_.size() &&
-                   controller_.prefetch_hbf_page(oracle_pages_[oracle_cursor_], current_cycle))
+                   controller_.prefetch_hbf_page(oracle_pages_[oracle_cursor_],
+                                                 current_cycle))
                 ++oracle_cursor_;
             return;
         }
         if (last_pump_cycle_ >= 0)
-            prefetch_credit_ = std::min(std::max(2.0, prefetch_rate_),
-                prefetch_credit_ + (current_cycle - last_pump_cycle_) * prefetch_rate_);
+            prefetch_credit_ =
+                std::min(std::max(2.0, prefetch_rate_),
+                         prefetch_credit_ + (current_cycle - last_pump_cycle_) *
+                                                prefetch_rate_);
         last_pump_cycle_ = current_cycle;
 
         while (prefetch_credit_ >= 1 && !candidates_.empty()) {
@@ -226,7 +247,8 @@ private:
             auto& stream = streams_[id];
             auto& step = steps_[stream.next];
             const auto issued = controller_.hbf_page_counters().prefetches;
-            if (!controller_.prefetch_hbf_page(step.pages[step.next_prefetch], current_cycle))
+            if (!controller_.prefetch_hbf_page(step.pages[step.next_prefetch],
+                                               current_cycle))
                 return;
             if (controller_.hbf_page_counters().prefetches != issued)
                 --prefetch_credit_;
@@ -238,4 +260,4 @@ private:
     }
 };
 
-}
+} // namespace GTSim

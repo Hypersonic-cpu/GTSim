@@ -121,9 +121,9 @@ void KernelGraphBuilder::add_cta(const CTA& cta) {
            cta.shared_bytes <= config_.shared_memory_per_cta_bytes);
     assert(cta.register_bytes > 0 &&
            cta.register_bytes <= config_.register_file_per_sm_bytes);
-    const auto desired = cta.sm
-        ? static_cast<std::uint64_t>(sm_next_subpartition_[*cta.sm] % 4)
-        : 0;
+    const auto desired =
+        cta.sm ? static_cast<std::uint64_t>(sm_next_subpartition_[*cta.sm] % 4)
+               : 0;
     next_warp_id_ += static_cast<int>(
         (desired + 4 - static_cast<std::uint64_t>(next_warp_id_) % 4) % 4);
     assert(next_warp_id_ <= std::numeric_limits<int>::max() - cta.warps);
@@ -169,9 +169,9 @@ void KernelGraphBuilder::add_instruction(const Instruction& op) {
            static_cast<std::size_t>(op.tensor) < tensor_ids_.size());
     const auto local_tensor = static_cast<std::size_t>(op.tensor);
 #ifndef NDEBUG
-    const bool global =
-        op.op == "cp.dram2sram" || op.op == "cp.dram2sram_tma" ||
-        op.op == "cp.sram2dram_tma";
+    const bool global = op.op == "cp.dram2sram" ||
+                        op.op == "cp.dram2sram_tma" ||
+                        op.op == "cp.sram2dram_tma";
     if (global) {
         const int global_id = tensor_ids_[local_tensor];
         const auto& tensor = global_tensors_.at(global_id);
@@ -192,12 +192,14 @@ void KernelGraphBuilder::add_instruction(const Instruction& op) {
     for (const auto* dependencies : {&op.after_issue, &op.after_complete}) {
         for (const int dep : *dependencies) {
             const int predecessor_cta = dag_->nodes.at(dep)->thread_block_id;
-            if (predecessor_cta != op.cta && (!sm || !cta_sms_[predecessor_cta]))
-                throw std::invalid_argument("runtime-dispatched CTAs require local dependencies");
+            if (predecessor_cta != op.cta &&
+                (!sm || !cta_sms_[predecessor_cta]))
+                throw std::invalid_argument(
+                    "runtime-dispatched CTAs require local dependencies");
         }
     }
 
-    auto* node = new DAGNode(
+    auto* node = dag_->append_instruction(
         op.id, op.name, op.pipeline, op.op, op.warp, op.after_complete, 0,
         Tile(op.tile[0], op.tile[1], op.tile[2], op.tile[3]), dtype);
     node->issue_depends_on = op.after_issue;
@@ -207,7 +209,6 @@ void KernelGraphBuilder::add_instruction(const Instruction& op) {
     node->matrix_id = tensor_ids_[local_tensor];
     node->data_type = dtype;
     node->matrix_leading_dim = op.leading_dim;
-    dag_->add_node(node);
 }
 
 void KernelGraphBuilder::add_prefetch_window(PrefetchWindow window) {

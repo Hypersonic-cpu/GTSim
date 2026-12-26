@@ -83,7 +83,7 @@ def loop_expressions(loop):
 
 
 class TemplatePlan:
-    def __init__(self, expander):
+    def __init__(self, expander, *, waves=False):
         region = expander.region
         pipeline = region.domain.pipeline.loop
         steps = tuple(step for pattern in region.ops for step in pattern.steps)
@@ -91,16 +91,17 @@ class TemplatePlan:
         locals_ = {
             "executor",
             "scope",
-            "has_previous_fragment",
             pipeline.variable,
             *(loop.variable for step in steps for loop in step.loops),
         }
         if outer & locals_ or (outer | locals_) & expander.resolver.definitions.keys():
             raise UnsupportedTemplate
-        axes = ExpressionAxes(expander.resolver, region.cta_variable, locals_)
-
-        if any(axes.name_axes(name) == (True, True) for name in axes.definitions):
+        # A predicate may share its name with the CTA-local event query.
+        query = expander.resolver.definitions.get("has_previous_fragment")
+        if query is not None and query != "has_previous_fragment(%executor)":
             raise UnsupportedTemplate
+        locals_.add("has_previous_fragment")
+        axes = ExpressionAxes(expander.resolver, region.cta_variable, locals_)
 
         structure = list(loop_expressions(pipeline))
         for rule in region.dependency_rules:
@@ -112,7 +113,7 @@ class TemplatePlan:
                 structure.extend(loop_expressions(loop))
             if step.region is None:
                 structure.extend(step.work_shape)
-            else:
+            elif not waves:
                 structure.extend(step.region.shape)
             if step.leading_dim is not None:
                 structure.append(step.leading_dim.expression)
@@ -138,14 +139,17 @@ class TemplatePlan:
         for step in steps:
             slots = []
             if step.region is not None:
-                for offset in step.region.offsets:
-                    terms = axes.offset_terms(expression_node(offset.expression))
+                expressions = [offset.expression for offset in step.region.offsets]
+                if waves:
+                    expressions.extend(step.region.shape)
+                for expression in expressions:
+                    terms = axes.offset_terms(expression_node(expression))
                     if terms:
                         slots.append(self.offsets.setdefault(terms, len(self.offsets)))
                     else:
                         slots.append(-1)
             if any(slot >= 0 for slot in slots):
-                if len(slots) != 2:
+                if len(step.region.offsets) != 2 or len(step.region.shape) != 2:
                     raise UnsupportedTemplate
                 self.step_offsets[id(step)] = tuple(slots)
             else:
@@ -179,7 +183,7 @@ class TemplateNode:
 
 
 class CTATemplate:
-    def __init__(self, plan, expander, point, resolver, key, offsets):
+    def __init__(self, plan, expander, point, resolver, key, offsets, *, first=True):
         self.key = key
         self.offsets = offsets
         self.nodes = []
@@ -199,18 +203,24 @@ class CTATemplate:
             ):
                 raise UnsupportedTemplate
             self.nodes.append(TemplateNode(node, prefix, tail, slots))
-            if step.opcode in (A.NativeOpcode.TMA_LOAD, A.NativeOpcode.TMA_STORE):
-                for axis, slot in enumerate(slots):
-                    if slot < 0:
-                        continue
-                    bound = (step.region.tensor, axis, slot)
-                    lo, hi = self.bounds.get(bound, (node.tile[axis], 0))
+            if slots and step.opcode in (
+                A.NativeOpcode.ASYNC_LOAD,
+                A.NativeOpcode.TMA_LOAD,
+                A.NativeOpcode.TMA_STORE,
+            ):
+                for axis in range(2):
+                    size_slot = slots[axis + 2] if len(slots) == 4 else -1
+                    bound = (step.region.tensor, axis, slots[axis], size_slot)
+                    start, size = node.tile[axis], node.tile[axis + 2]
+                    lo, hi, shortest = self.bounds.get(bound, (start, 0, size))
                     self.bounds[bound] = (
-                        min(lo, node.tile[axis]),
-                        max(hi, node.tile[axis] + node.tile[axis + 2]),
+                        min(lo, start),
+                        max(hi, start + size),
+                        min(shortest, size),
                     )
 
-        expander.prepare_cta(0)
+        if first:
+            expander.prepare_cta(0)
         expander.capture_instruction = capture
         try:
             expander.expand_point(point, resolver, 0)
@@ -221,9 +231,14 @@ class CTATemplate:
         shifts = tuple(
             value - previous for value, previous in zip(offsets, self.offsets)
         )
-        for (tensor, axis, slot), (lo, hi) in self.bounds.items():
-            delta = shifts[slot]
-            if lo + delta < 0 or hi + delta > tensors[tensor].shape[axis]:
+        shifts += (0,)  # Slot -1 denotes an invariant coordinate.
+        for (tensor, axis, slot, size_slot), (lo, hi, shortest) in self.bounds.items():
+            delta, growth = shifts[slot], shifts[size_slot]
+            if (
+                lo + delta < 0
+                or shortest + growth <= 0
+                or hi + delta + growth > tensors[tensor].shape[axis]
+            ):
                 raise UnsupportedTemplate
         return shifts
 
@@ -233,11 +248,12 @@ class CTATemplate:
             node = entry.instruction
             tile = node.tile
             if entry.offsets:
-                r, c = entry.offsets
+                r, c, *sizes = entry.offsets
                 tile = (
-                    tile[0] + (shifts[r] if r >= 0 else 0),
-                    tile[1] + (shifts[c] if c >= 0 else 0),
-                    *tile[2:],
+                    tile[0] + shifts[r],
+                    tile[1] + shifts[c],
+                    tile[2] + shifts[sizes[0]] if sizes else tile[2],
+                    tile[3] + shifts[sizes[1]] if sizes else tile[3],
                 )
             warp = warp_base + node.warp
             emit_instruction(

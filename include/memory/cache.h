@@ -571,7 +571,8 @@ compute_dram_subop_lines(const DAGNode& node, const TensorMetadata& tensor,
         const auto column_bytes = layout->tile_k * elem_bytes;
         if (static_cast<std::uint64_t>(node.tile.dim(0)) == layout->tile_k &&
             (node.tile.off(0) % layout->matrix_k) % layout->tile_k == 0 &&
-            node.tile.off(0) % layout->matrix_k + layout->tile_k <= layout->matrix_k &&
+            node.tile.off(0) % layout->matrix_k + layout->tile_k <=
+                layout->matrix_k &&
             tensor.global_base_address % line == 0 &&
             layout->tile_n * column_bytes % line == 0 &&
             node.tile.off(1) * column_bytes % line == 0 &&
@@ -652,7 +653,8 @@ public:
           max_lines(static_cast<size_t>(cache_size_bytes / line_size_bytes)),
           tensors(tensors),
           regular_mshrs(regular_mshrs) {
-        if (regular_mshrs < 0) throw std::invalid_argument("invalid L2 MSHR capacity");
+        if (regular_mshrs < 0)
+            throw std::invalid_argument("invalid L2 MSHR capacity");
     }
 
     static constexpr int hbf_page_bytes = 4096;
@@ -726,8 +728,11 @@ public:
         tensors.validate_access(key.global_line_addr, line_size_bytes, tier,
                                 is_write);
         const L2Access access{
-            node_id, key, line_size_bytes,
-            is_write ? MemoryOperation::Write : MemoryOperation::Read, tier,
+            node_id,
+            key,
+            line_size_bytes,
+            is_write ? MemoryOperation::Write : MemoryOperation::Read,
+            tier,
             !is_write && tier == MemoryTier::HBF && hbf_page_range &&
                 hbf_page_range(page_address(key.global_line_addr))};
         if (is_write) {
@@ -822,8 +827,8 @@ public:
 
     bool idle() const {
         return l2_queue_read.empty() && l2_queue_write.empty() &&
-               mshr.empty() && hbf_demand_mshrs.empty() && backend_requests.empty() &&
-               completion_queue.empty();
+               mshr.empty() && hbf_demand_mshrs.empty() &&
+               backend_requests.empty() && completion_queue.empty();
     }
 
     std::vector<MemRequest> take_backend_requests() {
@@ -845,7 +850,8 @@ public:
     }
 
     std::size_t hbf_page_capacity() const {
-        return (partition_lru.size() / 2 * 14 * line_size_bytes) / hbf_page_bytes;
+        return (partition_lru.size() / 2 * 14 * line_size_bytes) /
+               hbf_page_bytes;
     }
 
     void set_hbf_oracle_page_order(std::span<const std::uint64_t> pages) {
@@ -865,10 +871,12 @@ public:
     }
 
     PageResidencyCounters hbf_residency_counters() const {
-        return {hbf_demanded_pages.size(), hbf_useful_prefetch, hbf_evicted_prefetch};
+        return {hbf_demanded_pages.size(), hbf_useful_prefetch,
+                hbf_evicted_prefetch};
     }
 
-    void complete_hbf_page(std::uint64_t address, bool speculative, int current_cycle) {
+    void complete_hbf_page(std::uint64_t address, bool speculative,
+                           int current_cycle) {
         HostProfile::Scope host(HostProfile::Component::L2);
         for (int offset = 0; offset < hbf_page_bytes; offset += line_size_bytes)
             insert_line({-1, 0, address + offset}, false, MemoryTier::HBF);
@@ -876,7 +884,8 @@ public:
         if (const auto entry = hbf_demand_mshrs.find(address);
             entry != hbf_demand_mshrs.end()) {
             for (const auto node : entry->second)
-                completion_queue.push_back({node, current_cycle + hit_latency_cycles});
+                completion_queue.push_back(
+                    {node, current_cycle + hit_latency_cycles});
             hbf_demand_mshrs.erase(entry);
         }
     }
@@ -912,7 +921,8 @@ public:
             insert_line(key, mshr_it->second.any_write, mshr_it->second.tier);
         }
         for (const auto& access : mshr_it->second.waiting)
-            completion_queue.push_back({access.node_id, current_cycle + hit_latency_cycles});
+            completion_queue.push_back(
+                {access.node_id, current_cycle + hit_latency_cycles});
         mshr.erase(mshr_it);
         backend_request_to_line.erase(request_it);
     }
@@ -931,7 +941,8 @@ private:
     std::vector<std::list<CacheLineKey>> partition_lru;
     std::function<bool(std::uint64_t)> hbf_page_range;
     std::unordered_map<std::uint64_t, std::vector<int>> hbf_demand_mshrs;
-    std::unordered_set<std::uint64_t> hbf_demanded_pages, hbf_resident_prefetches;
+    std::unordered_set<std::uint64_t> hbf_demanded_pages,
+        hbf_resident_prefetches;
     std::unordered_map<std::uint64_t, std::size_t> hbf_oracle_page_order;
     std::uint64_t hbf_useful_prefetch{}, hbf_evicted_prefetch{};
     std::size_t hbf_page_mshr_capacity{};
@@ -966,10 +977,12 @@ private:
         if (access.page_read)
             return hbf_demand_mshrs.size() < hbf_page_mshr_capacity ||
                    cache.contains(access.line) ||
-                   hbf_demand_mshrs.contains(page_address(access.line.global_line_addr));
+                   hbf_demand_mshrs.contains(
+                       page_address(access.line.global_line_addr));
         if (!regular_mshrs || mshr.size() < static_cast<size_t>(regular_mshrs))
             return true;
-        return (cache_enabled && cache.contains(access.line)) || mshr.contains(access.line);
+        return (cache_enabled && cache.contains(access.line)) ||
+               mshr.contains(access.line);
     }
 
     void process_access(const L2Access& access, int current_cycle,
@@ -979,7 +992,8 @@ private:
             hbf_demanded_pages.insert(page);
             hbf_useful_prefetch += hbf_resident_prefetches.erase(page);
             if (report_hbf_consumers &&
-                (hbf_page_consumers.empty() || hbf_page_consumers.back() != access.node_id))
+                (hbf_page_consumers.empty() ||
+                 hbf_page_consumers.back() != access.node_id))
                 hbf_page_consumers.push_back(access.node_id);
         }
         if (cache_enabled) {
@@ -1006,7 +1020,8 @@ private:
                 MemoryRoutingHint routing;
                 routing.consumer_node = access.node_id;
                 backend_requests.push_back({0, address, hbf_page_bytes,
-                                            MemoryOperation::Read, MemoryTier::HBF, routing});
+                                            MemoryOperation::Read,
+                                            MemoryTier::HBF, routing});
             } else {
                 read_counters_.merged_bytes += access.size_bytes;
             }
@@ -1048,7 +1063,8 @@ private:
         if (it == cache.end()) {
             return;
         }
-        auto& bucket = partition_lru.empty() ? lru_list : partition_lru[it->second.bucket];
+        auto& bucket =
+            partition_lru.empty() ? lru_list : partition_lru[it->second.bucket];
         bucket.splice(bucket.begin(), bucket, it->second.lru_it);
     }
 
@@ -1060,7 +1076,8 @@ private:
             const auto line = std::prev(i.base());
             if (!hbf_resident_prefetches.contains(page)) return line;
             const auto rank = hbf_oracle_page_order.find(page);
-            if (rank != hbf_oracle_page_order.end() && rank->second > farthest_rank) {
+            if (rank != hbf_oracle_page_order.end() &&
+                rank->second > farthest_rank) {
                 farthest_rank = rank->second;
                 farthest = line;
             }
@@ -1077,18 +1094,23 @@ private:
         }
 
         const bool hbf = tier == MemoryTier::HBF;
-        const auto index = partition_lru.empty() ? 0 :
-            (key.global_line_addr / line_size_bytes % (partition_lru.size() / 2)) * 2 + hbf;
+        const auto index = partition_lru.empty()
+                               ? 0
+                               : (key.global_line_addr / line_size_bytes %
+                                  (partition_lru.size() / 2)) *
+                                         2 +
+                                     hbf;
         auto& bucket = partition_lru.empty() ? lru_list : partition_lru[index];
         const auto ways = partition_lru.empty() ? max_lines : (hbf ? 14u : 2u);
         if (!(hbf && retain_hbf) && bucket.size() >= ways && !bucket.empty()) {
             const auto replacement = hbf && !hbf_oracle_page_order.empty()
-                ? find_hbf_victim(bucket) : std::prev(bucket.end());
+                                         ? find_hbf_victim(bucket)
+                                         : std::prev(bucket.end());
             const CacheLineKey victim = *replacement;
             bucket.erase(replacement);
             if (hbf)
-                hbf_evicted_prefetch +=
-                    hbf_resident_prefetches.erase(page_address(victim.global_line_addr));
+                hbf_evicted_prefetch += hbf_resident_prefetches.erase(
+                    page_address(victim.global_line_addr));
             const auto victim_it = cache.find(victim);
             if (victim_it != cache.end()) {
                 if (victim_it->second.dirty) {

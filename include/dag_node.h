@@ -8,6 +8,9 @@
 #include <initializer_list>
 #include <limits>
 #include <optional>
+#include <span>
+#include <ranges>
+#include <utility>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -185,16 +188,19 @@ struct TileMajorLayout {
 
     std::uint64_t column_stride_tiles() const {
         const auto tiles = tile_count(matrix_k, tile_k);
-        if (column_padding_tiles > std::numeric_limits<std::uint64_t>::max() - tiles)
+        if (column_padding_tiles >
+            std::numeric_limits<std::uint64_t>::max() - tiles)
             throw std::overflow_error("tile-major column stride overflow");
         return tiles + column_padding_tiles;
     }
 
-    std::uint64_t storage_elements(std::uint64_t rows, std::uint64_t width) const {
+    std::uint64_t storage_elements(std::uint64_t rows,
+                                   std::uint64_t width) const {
         if (!matrix_k || rows % matrix_k)
             throw std::invalid_argument("invalid tile-major matrix height");
-        return multiply(multiply(rows / matrix_k, multiply(column_stride_tiles(), tile_k)),
-                        multiply(tile_count(width, tile_n), tile_n));
+        return multiply(
+            multiply(rows / matrix_k, multiply(column_stride_tiles(), tile_k)),
+            multiply(tile_count(width, tile_n), tile_n));
     }
 
     std::uint64_t offset(std::uint64_t k, std::uint64_t n,
@@ -203,7 +209,8 @@ struct TileMajorLayout {
         k %= matrix_k;
         const auto column_stride = column_stride_tiles();
         const auto tiles_per_matrix = column_stride * tile_count(width, tile_n);
-        const auto tile = matrix * tiles_per_matrix + (n / tile_n) * column_stride + k / tile_k;
+        const auto tile = matrix * tiles_per_matrix +
+                          (n / tile_n) * column_stride + k / tile_k;
         return tile * tile_k * tile_n + (n % tile_n) * tile_k + k % tile_k;
     }
 };
@@ -231,9 +238,12 @@ struct TensorMetadata {
         }
 
         if (tile_major) {
-            if (shape.size() != 2) throw std::invalid_argument("tile-major tensor must be a matrix");
-            return TileMajorLayout::multiply(tile_major->storage_elements(shape[0], shape[1]),
-                                             bytes_per_element(dtype));
+            if (shape.size() != 2)
+                throw std::invalid_argument(
+                    "tile-major tensor must be a matrix");
+            return TileMajorLayout::multiply(
+                tile_major->storage_elements(shape[0], shape[1]),
+                bytes_per_element(dtype));
         }
 
         std::uint64_t last_element = 0;
@@ -361,8 +371,9 @@ public:
         }
         if (const auto& layout = tensor.tile_major) {
             if (!tensor.read_only || !tensor.preloaded ||
-                tensor.shape.size() != 2 || !layout->tile_k || !layout->tile_n ||
-                !layout->matrix_k || tensor.shape[0] % layout->matrix_k ||
+                tensor.shape.size() != 2 || !layout->tile_k ||
+                !layout->tile_n || !layout->matrix_k ||
+                tensor.shape[0] % layout->matrix_k ||
                 tensor.strides !=
                     std::vector<std::uint64_t>{tensor.shape[1], 1})
                 throw std::invalid_argument("invalid tile-major tensor: " +
@@ -518,9 +529,9 @@ public:
     int matrix_leading_dim;    // Leading dimension (0 means derive from tile)
     int matrix_strides[Tile::kMaxDims]; // Per-dim strides (0 means infer)
     std::vector<int> depends_on;        // Dependencies (node IDs)
-    std::vector<DAGNode*> children;     // Downstream dependent nodes
+    std::span<DAGNode*> children;       // Downstream dependent nodes
     std::vector<int> issue_depends_on;  // Issue-order dependencies (node IDs)
-    std::vector<DAGNode*>
+    std::span<DAGNode*>
         issue_children;  // Downstream nodes released on issue completion
     int register_change; // Register allocation change in bytes
 
@@ -712,6 +723,9 @@ struct CTAResources {
 
 // DAG containing all nodes for a workload
 class DAG {
+    std::vector<std::vector<DAGNode>> blocks_;
+    std::vector<DAGNode*> edges_;
+
 public:
     TensorRegistry tensor_registry;
     // Streaming execution keeps the program-wide registry outside the
@@ -734,7 +748,23 @@ public:
         return tensor_registry_view ? *tensor_registry_view : tensor_registry;
     }
 
+    template <class... Args> DAGNode* append_instruction(Args&&... args) {
+        if (!nodes.empty() && blocks_.empty())
+            throw std::logic_error("cannot mix instruction and legacy nodes");
+        if (blocks_.empty() ||
+            blocks_.back().size() == blocks_.back().capacity()) {
+            blocks_.emplace_back().reserve(1024);
+        }
+        auto& node = blocks_.back().emplace_back(std::forward<Args>(args)...);
+        if (node.id != static_cast<int>(nodes.size()))
+            throw std::invalid_argument("non-contiguous instruction ID");
+        nodes.push_back(&node);
+        return &node;
+    }
+
     void add_node(DAGNode* node) {
+        if (!blocks_.empty())
+            throw std::logic_error("cannot mix instruction and legacy nodes");
         nodes.push_back(node);
         nodes_dict[node->id] = node;
         nodes_by_name[node->name] = node;
@@ -756,50 +786,80 @@ public:
     }
 
     void add_issue_dependency(int from_id, int to_id) {
-        auto it = nodes_dict.find(to_id);
-        if (it != nodes_dict.end()) {
-            it->second->issue_depends_on.push_back(from_id);
-        }
+        if (auto* node = get_node_by_id(to_id))
+            node->issue_depends_on.push_back(from_id);
     }
 
     void build_dependency_graph() {
+        struct Counts {
+            std::size_t complete{}, issue{};
+        };
+        std::vector<Counts> counts(nodes.size());
+        std::unordered_map<int, std::size_t> sparse;
+        for (std::size_t i = 0; i < nodes.size(); ++i) {
+            if (nodes[i]->id != static_cast<int>(i)) sparse[nodes[i]->id] = i;
+        }
+        const auto index = [&](int id) {
+            if (static_cast<std::size_t>(id) < nodes.size() &&
+                nodes[id]->id == id)
+                return static_cast<std::size_t>(id);
+            auto it = sparse.find(id);
+            return it == sparse.end() ? nodes.size() : it->second;
+        };
+        std::size_t total = 0;
         for (auto* node : nodes) {
-            node->children.clear();
-            node->issue_children.clear();
+            for (int id : node->depends_on)
+                if (auto i = index(id); i < nodes.size()) ++counts[i].complete;
+            for (int id : node->issue_depends_on)
+                if (auto i = index(id); i < nodes.size()) ++counts[i].issue;
+            total += node->depends_on.size() + node->issue_depends_on.size();
             node->remaining_deps = static_cast<int>(
                 node->depends_on.size() + node->issue_depends_on.size());
             node->issue_done = false;
             node->issue_deps_resolved = false;
         }
 
+        edges_.resize(total);
+        std::span<DAGNode*> remaining(edges_);
+        for (std::size_t i = 0; i < nodes.size(); ++i) {
+            nodes[i]->children = remaining.first(counts[i].complete);
+            remaining = remaining.subspan(counts[i].complete);
+            nodes[i]->issue_children = remaining.first(counts[i].issue);
+            remaining = remaining.subspan(counts[i].issue);
+            counts[i] = {};
+        }
         for (auto* node : nodes) {
-            for (int dep_id : node->depends_on) {
-                auto it = nodes_dict.find(dep_id);
-                if (it != nodes_dict.end()) {
-                    it->second->children.push_back(node);
-                }
-            }
-            for (int dep_id : node->issue_depends_on) {
-                auto it = nodes_dict.find(dep_id);
-                if (it != nodes_dict.end()) {
-                    it->second->issue_children.push_back(node);
-                }
-            }
+            for (int id : node->depends_on)
+                if (auto i = index(id); i < nodes.size())
+                    nodes[i]->children[counts[i].complete++] = node;
+            for (int id : node->issue_depends_on)
+                if (auto i = index(id); i < nodes.size())
+                    nodes[i]->issue_children[counts[i].issue++] = node;
         }
     }
 
     DAGNode* get_node_by_id(int id) {
+        if (static_cast<std::size_t>(id) < nodes.size() && nodes[id]->id == id)
+            return nodes[id];
         auto it = nodes_dict.find(id);
         return (it != nodes_dict.end()) ? it->second : nullptr;
     }
 
     DAGNode* get_node_by_name(const std::string& name) {
+        if (!blocks_.empty()) {
+            for (auto* node : std::views::reverse(nodes))
+                if (node->name == name) return node;
+            return nullptr;
+        }
         auto it = nodes_by_name.find(name);
         return (it != nodes_by_name.end()) ? it->second : nullptr;
     }
 
     void clear_nodes() {
-        for (auto* node : nodes) delete node;
+        if (blocks_.empty())
+            for (auto* node : nodes) delete node;
+        blocks_.clear();
+        edges_.clear();
         nodes.clear();
         nodes_dict.clear();
         nodes_by_name.clear();

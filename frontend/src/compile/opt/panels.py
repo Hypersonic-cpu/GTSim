@@ -9,7 +9,8 @@ def lower_panels(kernel, config, bases):
     tensors = {t.id: t for t in kernel.tensors}
     sizes = {
         t.name: (
-            t.tile_major.storage_elements(t.shape) if t.tile_major
+            t.tile_major.storage_elements(t.shape)
+            if t.tile_major
             else t.shape[0] * t.shape[1]
         )
         * (2 if t.dtype in (A.DataType.BF16, A.DataType.FP16) else 4)

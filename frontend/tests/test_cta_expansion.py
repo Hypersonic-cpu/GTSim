@@ -30,13 +30,13 @@ class CTAExpansionTests(unittest.TestCase):
     def setUp(self):
         self.load_program(PROGRAM)
 
-    def load_program(self, program):
+    def load_program(self, program, params=None):
         library = Path(__file__).resolve().parents[1] / "lib"
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "gemm.progir"
             source.write_text(program)
             arch = lower_flow(
-                compile_program(source, {}, list(library.rglob("*.flowir")))
+                compile_program(source, params or {}, list(library.rglob("*.flowir")))
             )
         root = bound_resolver(arch.static, Resolver(EMPTY, {})).materialize_constants()
         self.region = arch.regions[0]
@@ -82,6 +82,60 @@ class CTAExpansionTests(unittest.TestCase):
         ) as workers:
             self.assertEqual(self.expand(False, 2), expected)
             workers.assert_called_once()
+
+    def test_persistent_waves_keep_cross_wave_edges_and_partial_tail(self):
+        self.load_program("""prog.program @waves {
+  prog.tensor @A : tensor<129x96xbf16> storage<HBM> external readonly
+  prog.tensor @B : tensor<96x320xbf16> storage<HBM> external readonly
+  prog.tensor @C : tensor<129x320xbf16> storage<HBM>
+  prog.stream @compute ordered {
+    %out, !done = prog.launch @gemm implementation<@gemm_persistent_flow>
+        inputs[@A, @B] outputs[@C]
+        attrs{NUM_SMS=4, M=129, K=96, N=320, BM=64, BN=64, BK=32,
+              SPLIT_K=1, INPUT_DTYPE="bf16", TASK_ORDER=[]}
+  }
+  prog.return @C after[!done]
+}
+""")
+        expected = self.expand(False, 1)
+        self.assertEqual(len(expected[0]), 4)
+        with patch.object(
+            cta_expansion, "_emit_waves", wraps=cta_expansion._emit_waves
+        ) as replay:
+            self.assertEqual(self.expand(True, 4), expected)
+            replay.assert_called_once()
+        self.assertEqual(self.expand(False, 2), expected)
+        with patch.object(
+            cta_expansion, "CTATemplate", side_effect=cta_expansion.TemplateLimit
+        ):
+            self.assertEqual(self.expand(True, 1), expected)
+
+    def test_grouped_waves_rebind_shapes_and_enforce_bounds(self):
+        self.load_program(
+            """prog.program @groups {
+  static.param %routes : index_list
+  static.param %rows : index_list
+  prog.tensor @A : tensor<5x128xbf16> storage<HBM> external readonly
+  prog.tensor @B : tensor<512x256xbf16> storage<HBM> external readonly
+  prog.tensor @C : tensor<5x256xbf16> storage<HBM>
+  prog.stream @compute ordered {
+    %out, !done = prog.launch @groups implementation<@grouped_gemm_flow>
+        inputs[@A, @B] outputs[@C]
+        attrs{NUM_SMS=3, M=5, K=128, N=256, E=4, IDS=%routes,
+              A_MAP=%rows, C_MAP=%rows, A_ROWS=5}
+  }
+  prog.return @C after[!done]
+}
+""",
+            {"routes": [0, 1, 1, 2, 3], "rows": list(range(5))},
+        )
+        expected = self.expand(False, 1)
+        with patch.object(cta_expansion, "_serial_waves", side_effect=AssertionError):
+            self.assertEqual(self.expand(True, 1), expected)
+        tensors = dict(self.tensors)
+        tensors["B"] = replace(tensors["B"], shape=(512, 128))
+        with self.assertRaisesRegex(ValueError, "out of bounds"):
+            self.expand(True, 1, tensors)
 
     def test_workers_fall_back_when_cta_shapes_differ(self):
         self.load_program(PROGRAM.replace("128", "64"))

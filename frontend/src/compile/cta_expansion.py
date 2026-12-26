@@ -20,7 +20,7 @@ from .cta_template import (
     loop_expressions,
 )
 from .expand_native import NativeExpander
-from .static import Resolver
+from .static import Resolver, iterations
 
 
 def expansion_options():
@@ -77,7 +77,9 @@ def _emit_header(expander, identity, resolver, emit_cta):
     emit_cta(
         A.CTA(
             identity,
-            resolver.value(expander.region.sm.expression) if expander.region.sm else None,
+            resolver.value(expander.region.sm.expression)
+            if expander.region.sm
+            else None,
             resources.warps,
             resources.shared_bytes,
             resources.register_bytes,
@@ -140,6 +142,89 @@ def _emit_templates(expander, points, plan, template, emit_cta, emit_instruction
     return base
 
 
+MAX_WAVES = 64
+MAX_WAVE_INSTRUCTIONS = 4 * MAX_CTA_INSTRUCTIONS
+
+
+def _active_waves(expander, cta):
+    region = expander.region
+    for point in iterations(region.domain.loops[1:], expander.resolver, cta):
+        scope = expander.resolver.at(point)
+        if not any(
+            guard.iterations and not scope.value(guard.condition)
+            for guard in region.static_ifs
+        ):
+            yield point, scope
+
+
+def _wave_groups(expander):
+    first = expander.region.domain.loops[0]
+    for value in _range(first, expander.resolver):
+        waves = _active_waves(expander, {first.variable: value})
+        head = next(waves, None)
+        if head is not None:
+            yield head, chain((head,), waves)
+
+
+def _serial_waves(expander, waves, identity, base, emit_instruction):
+    expander.prepare_cta(identity, base)
+    expander.emit_instruction_callback = emit_instruction
+    try:
+        for point, scope in waves:
+            expander.expand_point(point, scope, identity)
+    finally:
+        expander.emit_instruction_callback = None
+
+
+def _wave_replay(expander, plan, waves, cache):
+    key = tuple(
+        (tuple(point.items())[1:], plan.signature(scope.materialize_constants()))
+        for point, scope in waves
+    )
+    offsets = [plan.offsets_at(scope) for _, scope in waves]
+    if key not in cache:
+        templates = []
+        for i, (point, scope) in enumerate(waves):
+            templates.append(
+                CTATemplate(plan, expander, point, scope, key, offsets[i], first=i == 0)
+            )
+            if expander.next_node_id > MAX_WAVE_INSTRUCTIONS:
+                raise TemplateLimit
+        if len(cache) == 2:
+            del cache[next(iter(cache))]
+        cache[key] = templates
+    return [
+        (template, template.shifts(offset, expander.tensors))
+        for template, offset in zip(cache[key], offsets)
+    ]
+
+
+def _emit_waves(expander, plan, emit_cta, emit_instruction):
+    # Capture all waves in order so event IDs can refer to earlier waves.
+    cache = {}
+    base = 0
+    for identity, (first, group) in enumerate(_wave_groups(expander)):
+        _emit_header(expander, identity, first[1], emit_cta)
+        waves = list(islice(group, MAX_WAVES + 1))
+        replay = None
+        if len(waves) <= MAX_WAVES:
+            try:
+                replay = _wave_replay(expander, plan, waves, cache)
+            except (UnsupportedTemplate, TemplateLimit, ValueError, TypeError):
+                pass
+        if replay is None:
+            _serial_waves(
+                expander, chain(waves, group), identity, base, emit_instruction
+            )
+            base = expander.next_node_id
+        else:
+            warp = identity * expander.region.resources.warps
+            for (point, _), (template, shifts) in zip(waves, replay):
+                template.emit(point, identity, base, warp, shifts, emit_instruction)
+            base += sum(len(template.nodes) for template, _ in replay)
+    return base
+
+
 _worker_expander = None
 
 
@@ -148,24 +233,36 @@ def _initialize_worker(region, context, values, tensors):
     _worker_expander = NativeExpander(region, Resolver(context, values), tensors)
 
 
-def _expand_worker(point, identity):
+def _expand_group(expander, point, identity, base, emit_instruction, multi):
+    if multi:
+        variable = expander.region.cta_variable
+        waves = _active_waves(expander, {variable: point[variable]})
+        _serial_waves(expander, waves, identity, base, emit_instruction)
+    else:
+        scope = expander.resolver.at(point)
+        _serial_cta(expander, point, scope, identity, base, emit_instruction)
+
+
+def _expand_worker(point, identity, multi):
     expander = _worker_expander
     expander.warp_bases.clear()
     nodes = []
 
     def collect(node):
-        if len(nodes) == MAX_CTA_INSTRUCTIONS:
+        if len(nodes) == (MAX_WAVE_INSTRUCTIONS if multi else MAX_CTA_INSTRUCTIONS):
             raise TemplateLimit
         nodes.append(node)
 
     try:
-        _serial_cta(expander, point, expander.resolver.at(point), identity, 0, collect)
+        _expand_group(expander, point, identity, 0, collect, multi)
     except TemplateLimit:
         return None
     return nodes
 
 
-def _emit_parallel(expander, points, workers, emit_cta, emit_instruction):
+def _emit_parallel(
+    expander, points, workers, emit_cta, emit_instruction, *, multi=False
+):
     tensors = {
         step.region.tensor: expander.tensors[step.region.tensor]
         for op in expander.region.ops
@@ -190,7 +287,7 @@ def _emit_parallel(expander, points, workers, emit_cta, emit_instruction):
 
         def submit(job):
             identity, point = job
-            pending.append((job, pool.submit(_expand_worker, point, identity)))
+            pending.append((job, pool.submit(_expand_worker, point, identity, multi)))
 
         for job in islice(jobs, workers):
             submit(job)
@@ -205,7 +302,7 @@ def _emit_parallel(expander, points, workers, emit_cta, emit_instruction):
             resolver = expander.resolver.at(point)
             _emit_header(expander, identity, resolver, emit_cta)
             if nodes is None:
-                _serial_cta(expander, point, resolver, identity, base, emit_instruction)
+                _expand_group(expander, point, identity, base, emit_instruction, multi)
                 base = expander.next_node_id
                 continue
             for node in nodes:
@@ -229,6 +326,25 @@ def expand_ctas(expander, emit_cta, emit_instruction, reuse, workers):
             points = _points(expander)
         except (ValueError, TypeError, OverflowError):
             points = None
+        loops = expander.region.domain.loops
+        if (
+            points is None
+            and len(loops) > 1
+            and loops[0].variable == expander.region.cta_variable
+            and len({loop.variable for loop in loops}) == len(loops)
+        ):
+            if reuse and not force_workers:
+                try:
+                    plan = TemplatePlan(expander, waves=True)
+                except (UnsupportedTemplate, ValueError, TypeError):
+                    pass
+                else:
+                    return _emit_waves(expander, plan, emit_cta, emit_instruction)
+            if workers > 1:
+                heads = (head[0] for head, _ in _wave_groups(expander))
+                return _emit_parallel(
+                    expander, heads, workers, emit_cta, emit_instruction, multi=True
+                )
         if points is not None:
             prefix = tuple(islice(points, workers if force_workers else 2))
             if force_workers and len(prefix) == workers:

@@ -123,7 +123,8 @@ public:
     }
 
     void
-    bind_core_graph(const DAG& graph, std::deque<std::vector<DAGNode*>> pending_ctas,
+    bind_core_graph(const DAG& graph,
+                    std::deque<std::vector<DAGNode*>> pending_ctas,
                     const std::function<void(int, int)>& completion_observer,
                     const std::function<void(int, int)>& tma_issue_observer);
     void unbind_core_graph();

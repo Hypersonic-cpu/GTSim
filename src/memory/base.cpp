@@ -9,8 +9,8 @@ std::unique_ptr<MemoryBackend> make_hbfine_backend(const HBFConfig&, double,
 std::unique_ptr<MemoryBackend> make_flashlab_backend(const HBFConfig&, double,
                                                      std::uint64_t);
 
-std::unique_ptr<MemoryBackend> make_streaming_hbf_backend(const HBFConfig&, double,
-                                                          std::uint64_t);
+std::unique_ptr<MemoryBackend>
+make_streaming_hbf_backend(const HBFConfig&, double, std::uint64_t);
 
 TensorPlacement make_hbf_tensor_placement(const MemorySystemConfig&);
 

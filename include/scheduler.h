@@ -8,6 +8,7 @@
 #include "tmem.h"
 #include <vector>
 #include <deque>
+#include <memory>
 #include <functional>
 #include <cstdint>
 #include <unordered_map>
@@ -29,9 +30,16 @@ public:
     int scheduler_warp_num;
     std::vector<std::vector<DAGNode*>> scheduler_warp; // Nodes per warp
     std::vector<std::uint8_t>* scoreboard; // Track completed nodes (global)
-    std::vector<std::deque<DAGNode*>> ready_warp; // Ready nodes per warp
-    std::unordered_map<int, DAGNode*> node_dict;  // Quick node lookup
-    std::vector<int> warp_head_index;             // Current head per warp
+    using ReadyQueue = std::deque<DAGNode*>;
+    std::vector<std::unique_ptr<ReadyQueue>> ready_warp;
+
+    ReadyQueue& ready_queue_for(int warp) {
+        auto& queue = ready_warp[warp];
+        if (!queue) queue = std::make_unique<ReadyQueue>();
+        return *queue;
+    }
+    std::unordered_map<int, DAGNode*> node_dict; // Quick node lookup
+    std::vector<int> warp_head_index;            // Current head per warp
 
     // Track last issued pipeline per warp for fairness (O2 feature)
     std::vector<std::optional<std::string>> last_issued_pipeline;
@@ -102,7 +110,8 @@ public:
     void reset_for_graph(int warp_count) {
         scheduler_warp_num = warp_count;
         scheduler_warp.assign(warp_count, {});
-        ready_warp.assign(warp_count, {});
+        ready_warp.clear();
+        ready_warp.resize(warp_count);
         warp_head_index.assign(warp_count, 0);
         last_issued_pipeline.assign(warp_count, std::nullopt);
         last_issue_cycle.assign(warp_count, -1000);
@@ -180,7 +189,7 @@ public:
 
     void enqueue_ready(DAGNode* node) {
         if (node->finished || node->remaining_deps != 0) return;
-        ready_warp[node->warp_id].push_back(node);
+        ready_queue_for(node->warp_id).push_back(node);
     }
 
     void throttle_sram_issue(int next_cycle) {

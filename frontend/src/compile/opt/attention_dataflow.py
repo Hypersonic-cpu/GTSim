@@ -335,9 +335,7 @@ def instantiate(source, lib, model, candidate):
         TILE=candidate.tile,
         STAGES=max(candidate.k_slots, candidate.v_slots),
     )
-    online = load(
-        "fa3_decode.flowir", args, launch.inputs, ("Partial", "LSE")
-    )
+    online = load("fa3_decode.flowir", args, launch.inputs, ("Partial", "LSE"))
     online = map_ctas(
         replace(online, tensors=online.tensors + (tensors["O"],)), candidate.cta_order
     )

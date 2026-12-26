@@ -72,13 +72,15 @@ static int requested_core_threads() {
 
 static bool has_sm_local_dependencies(const DAG& graph) {
     for (const auto* node : graph.nodes) {
-        const bool runtime_dispatch = graph.unassigned_ctas.contains(node->thread_block_id);
+        const bool runtime_dispatch =
+            graph.unassigned_ctas.contains(node->thread_block_id);
         if (node->op_type == OpType::TCGEN05_MMA ||
             (!runtime_dispatch && node->sm_id < 0))
             return false;
 
         const auto on_same_sm = [&](const DAGNode* child) {
-            if (runtime_dispatch || graph.unassigned_ctas.contains(child->thread_block_id))
+            if (runtime_dispatch ||
+                graph.unassigned_ctas.contains(child->thread_block_id))
                 return child->thread_block_id == node->thread_block_id;
             return child->sm_id == node->sm_id;
         };
@@ -97,13 +99,15 @@ void GPU::bind_core_graph(
     core_graph_bound_ = true;
     kernel_sms_.clear();
     const bool sm_local = !noc && has_sm_local_dependencies(graph);
-    ordered_l2_admission_ = sm_local && std::ranges::any_of(graph.nodes, is_l2_dram_op);
+    ordered_l2_admission_ =
+        sm_local && std::ranges::any_of(graph.nodes, is_l2_dram_op);
     pending_ctas_ = std::move(pending_ctas);
     dispatch_ctas(0);
     for (auto* sm : sms)
         if (!sm->all_tb_ids.empty()) kernel_sms_.push_back(sm);
     independent_sms_ = sm_local && core_threads_ > 1 && kernel_sms_.size() >= 8;
-    tma_issued_.resize(independent_sms_ || ordered_l2_admission_ ? kernel_sms_.size() : 0);
+    tma_issued_.resize(
+        independent_sms_ || ordered_l2_admission_ ? kernel_sms_.size() : 0);
     completion_observer_ = &completion_observer;
     tma_issue_observer_ = &tma_issue_observer;
 }
@@ -134,9 +138,10 @@ void GPU::step_cores(int current_cycle) {
     const bool parallel =
         independent_sms_ && !*completion_observer_ && !*tma_issue_observer_;
     if (parallel || ordered_l2_admission_) {
-        const int threads = parallel
-            ? std::min(core_threads_, static_cast<int>(kernel_sms_.size()))
-            : 1;
+        const int threads =
+            parallel
+                ? std::min(core_threads_, static_cast<int>(kernel_sms_.size()))
+                : 1;
         step_ordered_cores(current_cycle, threads);
         return;
     }
@@ -151,7 +156,8 @@ void GPU::step_ordered_cores(int current_cycle, int threads) {
 
     const auto step_sm = [&](int index) {
         kernel_sms_[index]->step(current_cycle, l2, nullptr,
-                                 std::move(tma_issued_[index]), ordered_l2_admission_);
+                                 std::move(tma_issued_[index]),
+                                 ordered_l2_admission_);
     };
     if (threads == 1) {
         for (int i = 0; i < count; ++i) step_sm(i);

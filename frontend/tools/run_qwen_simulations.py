@@ -593,7 +593,8 @@ def main(argv=None):
         json.loads(args.tensor_placements.read_text()) if args.tensor_placements else {}
     )
     layout_objects = {
-        name: A.TileMajorLayout(**layout) for name, layout in raw_layouts.items()
+        name: A.TileMajorLayout.from_config(layout)
+        for name, layout in raw_layouts.items()
     }
     if args.flashaccel_config and args.sram_policy != "none":
         parser.error("use either --flashaccel-config or --sram-policy, not both")

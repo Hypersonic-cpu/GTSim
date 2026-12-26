@@ -6,8 +6,18 @@ from parser import ast as A
 
 
 class TileLayoutTests(unittest.TestCase):
+    def test_config_padding(self):
+        config = dict(tile_k=16, tile_n=128, matrix_k=32)
+        self.assertEqual(
+            A.TileMajorLayout.from_config(config), A.TileMajorLayout(16, 128, 32, 0)
+        )
+        config["column_padding_tiles"] = 3
+        self.assertEqual(
+            A.TileMajorLayout.from_config(config), A.TileMajorLayout(16, 128, 32, 3)
+        )
+
     def test_physical_prefetch_coverage(self):
-        layout = A.TileMajorLayout(16, 128, 32)
+        layout = A.TileMajorLayout(16, 128, 32, 0)
         layout.validate((64, 256))
         for row, col, height, width in (
             (0, 0, 16, 64),
@@ -32,7 +42,7 @@ class TileLayoutTests(unittest.TestCase):
                 )
 
     def test_padded_experts_keep_separate_memory_tiles(self):
-        layout = A.TileMajorLayout(64, 32, 80)
+        layout = A.TileMajorLayout(64, 32, 80, 0)
         self.assertEqual(layout.storage_elements((160, 33)), 16384)
         self.assertEqual(set(layout.pages(33, 79, 31, 2, 2)), {1, 3, 4, 6})
 
@@ -43,7 +53,7 @@ class TileLayoutTests(unittest.TestCase):
 
     def test_no_partial_expert_layout(self):
         with self.assertRaises(ValueError):
-            A.TileMajorLayout(16, 128, 32).validate((48, 256))
+            A.TileMajorLayout(16, 128, 32, 0).validate((48, 256))
 
 
 if __name__ == "__main__":

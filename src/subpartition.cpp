@@ -105,9 +105,10 @@ void Subpartition::handle_tma_issue_complete(int node_id, int current_cycle) {
     }
 }
 
-bool Subpartition::try_enqueue_local_memory(
-    DAGNode* node, int bytes_val, int current_cycle, int bank_conflict_factor,
-    Memory* sram, Memory* tmem_mem) {
+bool Subpartition::try_enqueue_local_memory(DAGNode* node, int bytes_val,
+                                            int current_cycle,
+                                            int bank_conflict_factor,
+                                            Memory* sram, Memory* tmem_mem) {
     // Dispatch based on operation type
     if (node->op_type == OpType::LD_SRAM2REG) {
         // Check for remote SRAM access via NoC
@@ -206,8 +207,8 @@ bool Subpartition::try_enqueue_local_memory(
 }
 
 bool Subpartition::try_submit_l2_request(const DAGNode& node,
-                                        const CacheLineKey& line,
-                                        int current_cycle, L2Cache* l2) {
+                                         const CacheLineKey& line,
+                                         int current_cycle, L2Cache* l2) {
     if (l2_issue_cycle != current_cycle) {
         l2_issue_cycle = current_cycle;
         l2_issue_count = 0;
@@ -229,12 +230,14 @@ void Subpartition::submit_l2_requests(int current_cycle, L2Cache* l2) {
         if (current_cycle < request.ready_cycle) return false;
         const auto node = sp_scheduler->node_dict.find(request.node_id);
         return node == sp_scheduler->node_dict.end() ||
-               try_submit_l2_request(*node->second, request.line, current_cycle, l2);
+               try_submit_l2_request(*node->second, request.line, current_cycle,
+                                     l2);
     });
 }
 
 std::vector<int> Subpartition::step(int current_cycle, Memory* sram,
-                                    Memory* tmem_mem, L2Cache* l2, bool defer_l2_admission) {
+                                    Memory* tmem_mem, L2Cache* l2,
+                                    bool defer_l2_admission) {
     if (l2_issue_cycle != current_cycle) {
         l2_issue_cycle = current_cycle;
         l2_issue_count = 0;
@@ -271,22 +274,25 @@ std::vector<int> Subpartition::step(int current_cycle, Memory* sram,
         }
         barrier_queue.pop_front();
     }
-    std::erase_if(pending_local_requests, [&](const LocalMemoryRequest& request) {
-        if (current_cycle < request.ready_cycle) return false;
-        const auto found = sp_scheduler->node_dict.find(request.node_id);
-        if (found == sp_scheduler->node_dict.end()) return true;
+    std::erase_if(
+        pending_local_requests, [&](const LocalMemoryRequest& request) {
+            if (current_cycle < request.ready_cycle) return false;
+            const auto found = sp_scheduler->node_dict.find(request.node_id);
+            if (found == sp_scheduler->node_dict.end()) return true;
 
-        auto* node = found->second;
-        if (!try_enqueue_local_memory(node, request.bytes, current_cycle,
-                                      request.bank_conflict, sram, tmem_mem))
-            return false;
+            auto* node = found->second;
+            if (!try_enqueue_local_memory(node, request.bytes, current_cycle,
+                                          request.bank_conflict, sram,
+                                          tmem_mem))
+                return false;
 
-        pending_memory_ops[node->id] = node->op;
-        if (node->op_type == OpType::LD_SRAM2REG ||
-            node->op_type == OpType::LD_SRAM2REG_DSM)
-            sp_scheduler->throttle_sram_issue(current_cycle + request.bank_conflict);
-        return true;
-    });
+            pending_memory_ops[node->id] = node->op;
+            if (node->op_type == OpType::LD_SRAM2REG ||
+                node->op_type == OpType::LD_SRAM2REG_DSM)
+                sp_scheduler->throttle_sram_issue(current_cycle +
+                                                  request.bank_conflict);
+            return true;
+        });
     if (!defer_l2_admission) submit_l2_requests(current_cycle, l2);
 
     // Step 2: Step pipelines
@@ -305,14 +311,17 @@ std::vector<int> Subpartition::step(int current_cycle, Memory* sram,
         DAGNode* node = it->second;
 
         if (is_memory_op(node)) {
-            const int issue_cycle = current_cycle + std::max(0, node->setup_latency);
+            const int issue_cycle =
+                current_cycle + std::max(0, node->setup_latency);
             if (is_l2_dram_op(node)) {
                 auto lines = l2->get_subop_lines(*node, subop_index);
-                if (lines.empty()) lines.push_back(l2->get_transaction_key(*node, 0));
+                if (lines.empty())
+                    lines.push_back(l2->get_transaction_key(*node, 0));
                 for (const auto& line : lines) {
                     if (defer_l2_admission || issue_cycle > current_cycle ||
                         !try_submit_l2_request(*node, line, current_cycle, l2))
-                        pending_l2_requests.push_back({node_id, line, issue_cycle});
+                        pending_l2_requests.push_back(
+                            {node_id, line, issue_cycle});
                 }
                 continue;
             }
@@ -321,20 +330,27 @@ std::vector<int> Subpartition::step(int current_cycle, Memory* sram,
                                    node->op_type == OpType::LD_SRAM2REG_DSM;
             const bool sram_store = node->op_type == OpType::ST_REG2SRAM ||
                                     node->op_type == OpType::ST_REG2SRAM_DSM;
-            const int bytes = sram_load || sram_store
-                ? compute_sram_subop_bytes(*node, get_access_granularity_bytes(*node), subop_index)
-                : node->tile.r * node->tile.c * node->element_size_bytes();
-            const int bank_conflict = sram_load
-                ? compute_sram_subop_conflict(*node, get_access_granularity_bytes(*node), subop_index)
-                : 0;
+            const int bytes =
+                sram_load || sram_store
+                    ? compute_sram_subop_bytes(
+                          *node, get_access_granularity_bytes(*node),
+                          subop_index)
+                    : node->tile.r * node->tile.c * node->element_size_bytes();
+            const int bank_conflict =
+                sram_load ? compute_sram_subop_conflict(
+                                *node, get_access_granularity_bytes(*node),
+                                subop_index)
+                          : 0;
             if (issue_cycle > current_cycle ||
                 !try_enqueue_local_memory(node, bytes, current_cycle,
                                           bank_conflict, sram, tmem_mem)) {
-                pending_local_requests.push_back({node_id, bytes, bank_conflict, issue_cycle});
+                pending_local_requests.push_back(
+                    {node_id, bytes, bank_conflict, issue_cycle});
             } else {
                 pending_memory_ops[node->id] = node->op;
                 if (sram_load || node->op_type == OpType::CP_SRAM2TMEM)
-                    sp_scheduler->throttle_sram_issue(current_cycle + bank_conflict);
+                    sp_scheduler->throttle_sram_issue(current_cycle +
+                                                      bank_conflict);
             }
         } else {
             if (node->pending_transactions > 0) {
