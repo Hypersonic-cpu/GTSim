@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 390" width="1000" height="390" font-family="DejaVu Sans, sans-serif"><rect width="100%" height="100%" fill="white"/>
+<text x="32" y="36" font-size="23" fill="#182e47" text-anchor="start" font-weight="700">GLM-5.2   /   Where does decode time go?</text>
+<text x="32" y="62" font-size="15" fill="#182e47" text-anchor="start" font-weight="400">Layer 6    •    128K history    •    4 HBF + 1 HBM    •    device time per step</text>
+<rect x="32" y="86" width="14" height="14" fill="#255da2"/>
+<text x="53" y="99" font-size="15" fill="#182e47" text-anchor="start" font-weight="400">Routed GEMMs</text>
+<rect x="253" y="86" width="14" height="14" fill="#cc5933"/>
+<text x="274" y="99" font-size="15" fill="#182e47" text-anchor="start" font-weight="400">Index score</text>
+<rect x="420" y="86" width="14" height="14" fill="#078278"/>
+<text x="441" y="99" font-size="15" fill="#182e47" text-anchor="start" font-weight="400">Top-K + MLA + combine</text>
+<rect x="688" y="86" width="14" height="14" fill="#8491a4"/>
+<text x="709" y="99" font-size="15" fill="#182e47" text-anchor="start" font-weight="400">Other kernels</text>
+<text x="32" y="150" font-size="17" fill="#182e47" text-anchor="start" font-weight="400">B1</text>
+<rect x="85" y="125" width="253.8748495112064" height="40" fill="#255da2"/>
+<text x="211.93742475560322" y="150" font-size="14" fill="white" text-anchor="middle" font-weight="700">33.6%</text>
+<rect x="338.87484951120643" y="125" width="20.089712672223982" height="40" fill="#cc5933"/>
+<rect x="358.9645621834304" y="125" width="115.60436749007542" height="40" fill="#078278"/>
+<text x="416.76674592846814" y="150" font-size="14" fill="white" text-anchor="middle" font-weight="700">15.3%</text>
+<rect x="474.56892967350586" y="125" width="365.4310703264942" height="40" fill="#8491a4"/>
+<text x="657.2844648367529" y="150" font-size="14" fill="white" text-anchor="middle" font-weight="700">48.4%</text>
+<text x="966" y="151" font-size="17" fill="#182e47" text-anchor="end" font-weight="400">667.4 µs</text>
+<text x="32" y="211" font-size="17" fill="#182e47" text-anchor="start" font-weight="400">B8</text>
+<rect x="85" y="186" width="467.39044047203345" height="40" fill="#255da2"/>
+<text x="318.6952202360167" y="211" font-size="14" fill="white" text-anchor="middle" font-weight="700">61.9%</text>
+<rect x="552.3904404720334" y="186" width="79.66413727649592" height="40" fill="#cc5933"/>
+<text x="592.2225091102814" y="211" font-size="14" fill="white" text-anchor="middle" font-weight="700">10.6%</text>
+<rect x="632.0545777485294" y="186" width="49.5185887793566" height="40" fill="#078278"/>
+<text x="656.8138721382077" y="211" font-size="14" fill="white" text-anchor="middle" font-weight="700">6.6%</text>
+<rect x="681.573166527886" y="186" width="158.42683347211403" height="40" fill="#8491a4"/>
+<text x="760.7865832639429" y="211" font-size="14" fill="white" text-anchor="middle" font-weight="700">21.0%</text>
+<text x="966" y="212" font-size="17" fill="#182e47" text-anchor="end" font-weight="400">2,233.7 µs</text>
+<text x="32" y="272" font-size="17" fill="#182e47" text-anchor="start" font-weight="400">B16</text>
+<rect x="85" y="247" width="493.6273616858625" height="40" fill="#255da2"/>
+<text x="331.81368084293126" y="272" font-size="14" fill="white" text-anchor="middle" font-weight="700">65.4%</text>
+<rect x="578.6273616858625" y="247" width="106.3073543397312" height="40" fill="#cc5933"/>
+<text x="631.7810388557282" y="272" font-size="14" fill="white" text-anchor="middle" font-weight="700">14.1%</text>
+<rect x="684.9347160255937" y="247" width="43.5242857628493" height="40" fill="#078278"/>
+<rect x="728.4590017884431" y="247" width="111.54099821155697" height="40" fill="#8491a4"/>
+<text x="784.2295008942216" y="272" font-size="14" fill="white" text-anchor="middle" font-weight="700">14.8%</text>
+<text x="966" y="273" font-size="17" fill="#182e47" text-anchor="end" font-weight="400">3,618.2 µs</text>
+<text x="32" y="333" font-size="17" fill="#182e47" text-anchor="start" font-weight="400">B32</text>
+<rect x="85" y="308" width="491.71175376788125" height="40" fill="#255da2"/>
+<text x="330.8558768839406" y="333" font-size="14" fill="white" text-anchor="middle" font-weight="700">65.1%</text>
+<rect x="576.7117537678812" y="308" width="135.28797921110873" height="40" fill="#cc5933"/>
+<text x="644.3557433734355" y="333" font-size="14" fill="white" text-anchor="middle" font-weight="700">17.9%</text>
+<rect x="711.9997329789899" y="308" width="43.94459987912456" height="40" fill="#078278"/>
+<rect x="755.9443328581144" y="308" width="84.05566714188545" height="40" fill="#8491a4"/>
+<text x="797.9721664290571" y="333" font-size="14" fill="white" text-anchor="middle" font-weight="700">11.1%</text>
+<text x="966" y="334" font-size="17" fill="#182e47" text-anchor="end" font-weight="400">5,935.9 µs</text>
+</svg>

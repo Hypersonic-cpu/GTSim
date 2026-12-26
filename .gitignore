@@ -22,3 +22,5 @@ simout/
 *.local
 .venv
 .*venv
+
+simout/

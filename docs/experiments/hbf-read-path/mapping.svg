@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 392" width="1000" height="392" font-family="DejaVu Sans, sans-serif"><rect width="100%" height="100%" fill="white"/>
+<text x="32" y="36" font-size="23" fill="#182e47" text-anchor="start" font-weight="700">GLM B16   /   Mapping changes the required lookahead</text>
+<text x="32" y="62" font-size="15" fill="#182e47" text-anchor="start" font-weight="400">Left: GTSim latency / Full HBM    •    Right: offline peak pages from sense start to consumption</text>
+<rect x="36" y="86" width="15" height="15" fill="#255da2"/>
+<text x="60" y="99" font-size="15" fill="#182e47" text-anchor="start" font-weight="400">Tile-major</text>
+<rect x="207" y="86" width="15" height="15" fill="#078278"/>
+<text x="231" y="99" font-size="15" fill="#182e47" text-anchor="start" font-weight="400">With padding</text>
+<text x="513" y="100" font-size="15" fill="#182e47" text-anchor="start" font-weight="400">Offline estimate     |     6,000 pages = 1 BDP</text>
+<text x="32" y="155" font-size="15" fill="#182e47" text-anchor="start" font-weight="400">Gate / Up</text>
+<rect x="146" y="126" width="260.29888906522774" height="19" fill="#255da2"/>
+<text x="413.29888906522774" y="141" font-size="14" fill="#182e47" text-anchor="start" font-weight="400">2.46×</text>
+<rect x="514" y="126" width="361.536" height="19" fill="#255da2"/>
+<text x="883.5360000000001" y="141" font-size="14" fill="#182e47" text-anchor="start" font-weight="400">17,216</text>
+<rect x="146" y="150" width="114.5577209966672" height="19" fill="#078278"/>
+<text x="267.5577209966672" y="165" font-size="14" fill="#182e47" text-anchor="start" font-weight="400">1.08×</text>
+<rect x="514" y="150" width="141.435" height="19" fill="#078278"/>
+<text x="663.435" y="165" font-size="14" fill="#182e47" text-anchor="start" font-weight="400">6,735</text>
+<text x="32" y="220" font-size="15" fill="#182e47" text-anchor="start" font-weight="400">Down</text>
+<rect x="146" y="191" width="178.74816721769926" height="19" fill="#255da2"/>
+<text x="331.74816721769923" y="206" font-size="14" fill="#182e47" text-anchor="start" font-weight="400">1.69×</text>
+<rect x="514" y="191" width="218.4" height="19" fill="#255da2"/>
+<text x="740.4" y="206" font-size="14" fill="#182e47" text-anchor="start" font-weight="400">10,400</text>
+<rect x="146" y="215" width="102.73230270637586" height="19" fill="#078278"/>
+<text x="255.73230270637586" y="230" font-size="14" fill="#182e47" text-anchor="start" font-weight="400">0.97×</text>
+<rect x="514" y="215" width="126.00000000000001" height="19" fill="#078278"/>
+<text x="648.0" y="230" font-size="14" fill="#182e47" text-anchor="start" font-weight="400">6,000</text>
+<text x="32" y="285" font-size="15" fill="#182e47" text-anchor="start" font-weight="400">Output</text>
+<rect x="146" y="256" width="218.8523518432565" height="19" fill="#255da2"/>
+<text x="371.85235184325654" y="271" font-size="14" fill="#182e47" text-anchor="start" font-weight="400">2.06×</text>
+<rect x="514" y="256" width="265.10400000000004" height="19" fill="#255da2"/>
+<text x="787.104" y="271" font-size="14" fill="#182e47" text-anchor="start" font-weight="400">12,624</text>
+<rect x="146" y="280" width="110.07519183101094" height="19" fill="#078278"/>
+<text x="263.07519183101095" y="295" font-size="14" fill="#182e47" text-anchor="start" font-weight="400">1.04×</text>
+<rect x="514" y="280" width="175.812" height="19" fill="#078278"/>
+<text x="697.812" y="295" font-size="14" fill="#182e47" text-anchor="start" font-weight="400">8,372</text>
+<text x="32" y="350" font-size="15" fill="#182e47" text-anchor="start" font-weight="400">Q-B</text>
+<rect x="146" y="321" width="200.834743181972" height="19" fill="#255da2"/>
+<text x="353.834743181972" y="336" font-size="14" fill="#182e47" text-anchor="start" font-weight="400">1.89×</text>
+<rect x="514" y="321" width="133.392" height="19" fill="#255da2"/>
+<text x="655.392" y="336" font-size="14" fill="#182e47" text-anchor="start" font-weight="400">6,352</text>
+<rect x="146" y="345" width="151.47519794274888" height="19" fill="#078278"/>
+<text x="304.4751979427489" y="360" font-size="14" fill="#182e47" text-anchor="start" font-weight="400">1.43×</text>
+<rect x="514" y="345" width="138.264" height="19" fill="#078278"/>
+<text x="660.264" y="360" font-size="14" fill="#182e47" text-anchor="start" font-weight="400">6,584</text>
+<path d="M252 116V373 M640 116V373" stroke="#192c46" stroke-dasharray="4 4"/>
+</svg>
