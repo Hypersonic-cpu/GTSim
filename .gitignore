@@ -21,3 +21,5 @@ validation/results/
 *.local
 .venv
 .*venv
+
+simout/
