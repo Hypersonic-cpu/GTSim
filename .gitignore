@@ -17,6 +17,7 @@ __pycache__/
 .DS_Store
 .vscode/
 validation/results/
+simout/
 .clangd
 *.local
 .venv

@@ -346,6 +346,8 @@ def main():
     cli.add_argument("--progress", action="store_true")
     cli.add_argument("--max-cycles", type=int)
     cli.add_argument("--oracle", choices=("indexer_read", "top_k", "main_kv_read"))
+    cli.add_argument("--tensor-layouts", type=Path)
+    cli.add_argument("--allow-gemm-tuning-transfer", action="store_true")
     args = cli.parse_args()
     try:
         config = declaration(
@@ -397,10 +399,15 @@ def main():
                 "decoder.pre_norm_residual", "decoder.checkpoint",
             }:
                 raise ValueError("gemm_tuning requires a GLM decoder builder")
-            if "HBF" in placements.values():
+            if "HBF" in placements.values() and not args.allow_gemm_tuning_transfer:
                 raise ValueError("gemm_tuning requires Full-HBM placement")
             tuning_path = Path(config["gemm_tuning"])
-            gemm_schedules = load_schedules(tuning_path, architecture, memory)
+            gemm_schedules = load_schedules(
+                tuning_path,
+                architecture,
+                memory,
+                verify_profile=not args.allow_gemm_tuning_transfer,
+            )
         generated = None
         workload = {}
         roles = mapping(software.get("tensor_roles", {}), "software.tensor_roles")
@@ -568,6 +575,8 @@ def main():
     ]
     if args.compile_only:
         command.append("--compile-only")
+    if args.tensor_layouts is not None:
+        command.extend(["--tensor-layouts", str(args.tensor_layouts)])
     if args.progress:
         command.append("--progress")
     if args.max_cycles is not None:

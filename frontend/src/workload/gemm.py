@@ -35,9 +35,11 @@ def profile_key(architecture, memory):
     }
 
 
-def load_schedules(path, architecture, memory):
+def load_schedules(path, architecture, memory, *, verify_profile=True):
     table = json.loads(path.read_text())
-    if table["version"] != 1 or table["profile"] != profile_key(architecture, memory):
+    if table["version"] != 1 or (
+        verify_profile and table["profile"] != profile_key(architecture, memory)
+    ):
         raise ValueError("GEMM tuning table version or hardware/memory profile mismatch")
     schedules = {}
     for entry in table["entries"]:
